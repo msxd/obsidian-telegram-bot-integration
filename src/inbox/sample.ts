@@ -9,7 +9,16 @@ const SAMPLE_TEXT = 'Buy oat milk on the way home #errand #today';
 export function createSampleMessage(): IncomingMessage {
 	return {
 		text: SAMPLE_TEXT,
-		attachments: [],
+		// A file, so the file variables have something to show in the preview.
+		attachments: [
+			{
+				fileId: 'sample',
+				uniqueId: 'sample',
+				kind: 'document',
+				fileName: 'Shopping list.pdf',
+				mimeType: 'application/pdf',
+			},
+		],
 		hashtags: extractHashtags(SAMPLE_TEXT),
 		chat: {
 			id: 123456789,

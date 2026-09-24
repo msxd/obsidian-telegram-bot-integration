@@ -25,6 +25,11 @@ const VARIABLES: readonly (readonly [string, string])[] = [
 	['{{messageDate:YYYYMMDD}}', 'date in the given format'],
 	['{{messageTime:HHmmss}}', 'time in the given format'],
 	['{{hashtag:[0]}}', 'first hashtag, without the #'],
+	[
+		'{{fileType}}',
+		'image, video, audio, voice, sticker or document; empty without a file',
+	],
+	['{{fileName}}, {{fileExt}}', 'file name without the extension, and the extension'],
 ];
 
 /** Editor for one routing rule, with a live preview against a sample message. */

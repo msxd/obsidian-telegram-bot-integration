@@ -1,14 +1,15 @@
 import { formatDate } from '../time';
+import {
+	attachmentFileName,
+	fileTypeOf,
+	sanitizeForFileName,
+	splitExtension,
+} from './file-name';
 import { IncomingMessage } from './message';
 
 /** `{{name}}` or `{{name:argument}}`. */
 const VARIABLE_PATTERN = /\{\{([^{}]+)\}\}/g;
 const VARIABLE_BODY = /^([a-zA-Z]+)(?::([\s\S]*))?$/;
-
-/** Forbidden by the file system, or by Obsidian because they have meaning in links. */
-const UNSAFE_IN_FILE_NAME = /[\\/:*?"<>|#^[\]]/g;
-/** Unicode control characters, which includes the newlines a message may carry. */
-const CONTROL_CHARACTERS = /\p{Cc}/gu;
 
 /**
  * Fills a template that becomes part of a file path. Only the substituted
@@ -83,6 +84,10 @@ function resolveVariable(
 				: null;
 		case 'hashtag':
 			return pickHashtag(message.hashtags, argument);
+		case 'fileType':
+		case 'fileName':
+		case 'fileExt':
+			return describeFile(name, message);
 		default:
 			return null;
 	}
@@ -102,16 +107,18 @@ function pickHashtag(hashtags: string[], argument: string): string | null {
 	return hashtags[index] ?? '';
 }
 
-/** Strips what a file name may not hold. Shared with attachment naming. */
-export function sanitizeForFileName(value: string): string {
-	return (
-		value
-			.replace(CONTROL_CHARACTERS, ' ')
-			.replace(UNSAFE_IN_FILE_NAME, ' ')
-			.replace(/\s+/g, ' ')
-			.trim()
-			// Leading and trailing dots make for awkward file names on Windows.
-			.replace(/^\.+|\.+$/g, '')
-			.trim()
+/**
+ * The message's file, empty for a message without one. Telegram sends one file
+ * per message (an album arrives as several messages), so the first is the file.
+ */
+function describeFile(name: string, message: IncomingMessage): string {
+	const attachment = message.attachments[0];
+	if (attachment === undefined) return '';
+	if (name === 'fileType') return fileTypeOf(attachment);
+
+	const { base, extension } = splitExtension(
+		attachmentFileName(attachment, message.messageId, 0),
 	);
+	// Lowercase, so `PDF` and `pdf` do not sort into two folders.
+	return name === 'fileName' ? base : extension.toLowerCase();
 }

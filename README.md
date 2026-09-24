@@ -79,6 +79,12 @@ Paths, note names and headings take the same variables:
 | `{{messageDate:YYYY-MM-DD}}` | date in the given format |
 | `{{messageTime:HH:mm}}` | time in the given format |
 | `{{hashtag:[0]}}` | first hashtag, without the `#` |
+| `{{fileType}}` | `image`, `video`, `audio`, `voice`, `sticker` or `document` |
+| `{{fileName}}`, `{{fileExt}}` | file name without the extension, and the extension (`pdf`) |
+
+The file variables are empty for a message without a file, and their path segment disappears.
+A picture or video sent as a file counts as `image` or `video`, not `document`. A photo or voice
+note arrives without a name, so it gets one like `photo-4821`.
 
 Date formats are [moment.js](https://momentjs.com/docs/#/displaying/format/) formats. The rule
 editor shows a live preview of the path against a sample message, so there is no need to guess.
