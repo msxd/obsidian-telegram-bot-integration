@@ -196,11 +196,11 @@ export class TokenSection implements SettingsSection {
 			return;
 		}
 
-		const hints = buildCommandHints(this.plugin.settings.commands.topics);
+		const hints = buildCommandHints(this.plugin.settings.commands.topics, this.plugin.settings.commands.notes);
 		if (hints.length > MAX_COMMANDS) {
 			this.setHintsStatus({
 				kind: 'error',
-				message: `Telegram takes at most ${String(MAX_COMMANDS)} commands, and there are ${String(hints.length)}. Turn commands off for some topics.`,
+				message: `Telegram takes at most ${String(MAX_COMMANDS)} commands, and there are ${String(hints.length)}. Turn commands off for some topics or hide note commands.`,
 			});
 			return;
 		}

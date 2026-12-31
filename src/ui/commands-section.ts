@@ -1,12 +1,14 @@
 import { App, normalizePath, Setting, SettingGroup, TFile, TFolder } from 'obsidian';
 import {
+	availableName,
 	hasTopicCommands,
 	isCommandName,
 	isReservedCommand,
 	topicCommands,
 } from '../commands/parse';
 import type MSXDTelegramPlugin from '../main';
-import { createTopic, TopicRef } from '../settings';
+import { NoteModal } from './note-modal';
+import { createNoteCommand, createTopic, TopicRef } from '../settings';
 import { replaceGroups, SettingsSection } from './section';
 
 /** Topics: the named folders and notes bot commands can be pointed at. */
@@ -35,6 +37,28 @@ export class CommandsSection implements SettingsSection {
 		if (!parent) return;
 		this.groupEls = replaceGroups(parent, this.groupEls, (containerEl) => {
 			this.renderTopics(containerEl);
+			const { notes } = this.plugin.settings.commands;
+			const group = new SettingGroup(containerEl).setHeading('Note commands');
+			const refresh = () => this.renderSection();
+			group.addSetting((row) => {
+				row.setName('Share a note or section').setDesc('Update the bot menu after changing commands.')
+					.addButton((b) => b.setButtonText('Add command').onClick(() => {
+						new NoteModal(this.plugin, createNoteCommand(), refresh).open();
+					}));
+			});
+			for (const note of notes) {
+				group.addSetting((row) => {
+					row.setName('/' + note.name).setDesc([note.path, ...note.headings].join('#'))
+						.addButton((b) => b.setButtonText('Edit').onClick(() => {
+							new NoteModal(this.plugin, note, refresh).open();
+						}))
+						.addButton((b) => b.setButtonText('Remove').onClick(async () => {
+							this.plugin.settings.commands.notes = notes.filter((n) => n !== note);
+							await this.plugin.saveSettings();
+							refresh();
+						}));
+				});
+			}
 		});
 	}
 
@@ -144,6 +168,15 @@ export class CommandsSection implements SettingsSection {
 				fragment.createDiv({
 					cls: 'msxd-status is-error',
 					text: 'Another topic already uses this code, and the first one wins.',
+				});
+			}
+
+			const conflicts = this.plugin.settings.commands.notes.filter((note) =>
+				!availableName(note.name, [topic], []));
+			if (conflicts.length) {
+				fragment.createDiv({
+					cls: 'msxd-status is-error',
+					text: 'This topic overrides note commands: ' + conflicts.map((n) => '/' + n.name).join(', '),
 				});
 			}
 

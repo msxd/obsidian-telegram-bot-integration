@@ -1,10 +1,12 @@
+import type { RichNote } from './note-list';
+import { noteReply } from './note';
 import { Notice } from 'obsidian';
 import { IncomingMessage } from '../inbox/message';
 import type MSXDTelegramPlugin from '../main';
 import { findTopic, TopicRef } from '../settings';
 import { formatTasksReply } from '../tasks/report';
 import { collectTasks, createRange, resolveScope, TaskScope } from '../tasks/scanner';
-import { redactToken, sendMessage } from '../telegram/api';
+import { redactToken, sendMessage, sendRichNote } from '../telegram/api';
 import { escapeHtml, splitMessage } from '../telegram/text';
 import { BotCommand, parseCommand, topicCommands } from './parse';
 
@@ -31,6 +33,7 @@ export class CommandService {
 			message.text,
 			this.plugin.settings.telegram.botUsername,
 			this.plugin.settings.commands.topics,
+			this.plugin.settings.commands.notes,
 		);
 		if (parsed === null) return false;
 
@@ -50,8 +53,10 @@ export class CommandService {
 		return true;
 	}
 
-	private async run(command: BotCommand): Promise<string> {
+	private async run(command: BotCommand): Promise<string | RichNote[]> {
 		switch (command.name) {
+			case 'note':
+				return noteReply(this.plugin.app, command.note, this.plugin.settings.commands.noteLinks);
 			case 'topics':
 				return formatTopicsReply(this.plugin.settings.commands.topics);
 			case 'tasks':
@@ -72,11 +77,18 @@ export class CommandService {
 
 		const range = createRange(days);
 		const tasks = await collectTasks(this.plugin.app, scope, range);
+		const { noteLinks } = this.plugin.settings.commands;
 		return formatTasksReply({
 			tasks,
 			range,
 			days,
 			topicCode: topic?.code ?? '',
+			noteLink: noteLinks.enabled
+				? {
+						template: noteLinks.template,
+						vault: this.plugin.app.vault.getName(),
+					}
+				: null,
 		});
 	}
 
@@ -86,10 +98,18 @@ export class CommandService {
 		return resolveScope(this.plugin.app, topic.path);
 	}
 
-	private async send(message: IncomingMessage, text: string): Promise<void> {
+	private async send(message: IncomingMessage, text: string | RichNote[]): Promise<void> {
 		const token = this.plugin.settings.telegram.botToken;
-		for (const chunk of splitMessage(text)) {
-			await sendMessage(token, message.chat.id, chunk, message.topicId);
+		let useRich = true;
+		const parts = typeof text === 'string' ? [{ html: '', fallback: text }] : text;
+		for (const part of parts) {
+			if (useRich && part.html) {
+				useRich = await sendRichNote(token, message.chat.id, part.html, message.topicId);
+				if (useRich) continue;
+			}
+			for (const chunk of splitMessage(part.fallback)) {
+				await sendMessage(token, message.chat.id, chunk, message.topicId);
+			}
 		}
 	}
 }

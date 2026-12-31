@@ -1,6 +1,6 @@
-import type { TopicRef } from '../settings';
+import type { NoteCommand, TopicRef } from '../settings';
 import type { TelegramCommand } from '../telegram/api';
-import { ALIAS_DAYS_AHEAD, topicCommands } from './parse';
+import { availableName, ALIAS_DAYS_AHEAD, topicCommands } from './parse';
 
 /** A menu entry, plus whether the name is a command's own or one of its ranges. */
 interface Entry extends TelegramCommand {
@@ -19,6 +19,7 @@ export const MAX_COMMANDS = 100;
  */
 export function buildCommandHints(
 	topics: readonly TopicRef[],
+	notes: readonly NoteCommand[] = [],
 ): TelegramCommand[] {
 	const entries: Entry[] = [
 		{
@@ -48,6 +49,11 @@ export function buildCommandHints(
 				description: describeRange(ahead, topic.code),
 				wholeName: ahead === null,
 			});
+		}
+	}
+	for (const note of notes) {
+		if (note.menu && availableName(note.name, topics, notes.filter((n) => n !== note))) {
+			entries.push({ command: note.name, description: 'Show saved note or section', wholeName: true });
 		}
 	}
 	return dedupe(entries);

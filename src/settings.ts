@@ -61,9 +61,30 @@ export interface TopicRef {
 	commands: boolean;
 }
 
+/** Links from a task reply to the note each task came from. */
+export interface NoteLinkSettings {
+	enabled: boolean;
+	/** URL with `{vault}` and `{notePath}` filled in per note. */
+	template: string;
+}
+
+export interface NoteCommand {
+	id: string;
+	name: string;
+	path: string;
+	headings: string[];
+	menu: boolean;
+}
+
+export function createNoteCommand(): NoteCommand {
+	return { id: createId(), name: '', path: '', headings: [], menu: true };
+}
+
 export interface CommandsSettings {
+	notes: NoteCommand[];
 	/** Named folders and notes the commands can be limited to. */
 	topics: TopicRef[];
+	noteLinks: NoteLinkSettings;
 }
 
 export interface IntakeSettings {
@@ -117,6 +138,8 @@ export const DEFAULT_SETTINGS: MsxdPluginSettings = {
 	},
 	commands: {
 		topics: [],
+		notes: [],
+		noteLinks: { enabled: false, template: '' },
 	},
 };
 
@@ -312,7 +335,38 @@ function asString(value: unknown, fallback: string): string {
 /** Reads the commands section, dropping topics `data.json` cannot supply. */
 function sanitizeCommands(value: unknown): CommandsSettings {
 	const stored = (value ?? {}) as Record<string, unknown>;
-	return { topics: sanitizeTopics(stored.topics) };
+	return {
+		notes: sanitizeNotes(stored.notes),
+		topics: sanitizeTopics(stored.topics),
+		noteLinks: sanitizeNoteLinks(stored.noteLinks),
+	};
+}
+
+function sanitizeNoteLinks(value: unknown): NoteLinkSettings {
+	const stored = (value ?? {}) as Partial<NoteLinkSettings>;
+	return {
+		enabled: stored.enabled === true,
+		template: asString(stored.template, ''),
+	};
+}
+
+function sanitizeNotes(value: unknown): NoteCommand[] {
+	if (!Array.isArray(value)) return [];
+	const notes: NoteCommand[] = [];
+	for (const item of value) {
+		if (!item || typeof item !== 'object') continue;
+		const note = item as Partial<NoteCommand>;
+		if (!Array.isArray(note.headings) ||
+			!note.headings.every((part) => typeof part === 'string' && part.trim())) continue;
+		notes.push({
+			id: asString(note.id, '') || createId(),
+			name: asString(note.name, '').trim().toLowerCase(),
+			path: asString(note.path, ''),
+			headings: [...note.headings],
+			menu: note.menu === true,
+		});
+	}
+	return notes;
 }
 
 function sanitizeTopics(value: unknown): TopicRef[] {

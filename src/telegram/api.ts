@@ -34,6 +34,25 @@ export class TelegramApiError extends Error {
 	}
 }
 
+class UnsupportedRichMessage extends TelegramApiError {}
+
+/** False only after a definite API rejection. A lost response may mean success. */
+export async function sendRichNote(
+	token: string, chatId: number, html: string, threadId: number | null,
+): Promise<boolean> {
+	try {
+		await call(token, 'sendRichMessage', {
+			chat_id: chatId,
+			message_thread_id: threadId ?? undefined,
+			rich_message: { html, skip_entity_detection: true },
+		});
+		return true;
+	} catch (error) {
+		if (error instanceof UnsupportedRichMessage) return false;
+		throw error;
+	}
+}
+
 /** Cheap local check so an obviously broken token never reaches the network. */
 export function isWellFormedToken(token: string): boolean {
 	return TOKEN_PATTERN.test(token);
@@ -243,6 +262,13 @@ async function call(
 	}
 
 	const body = parseBody(response.text);
+	if (method === 'sendRichMessage' && body?.ok === false) {
+		const reason = body.description ?? '';
+		if ((response.status === 404 && /^(?:not found|method not found)$/i.test(reason)) ||
+			(response.status === 400 && /(?:can't parse|cannot parse|unsupported (?:start tag|tag|format|rich message)|rich[_ ]message.*(?:not supported|too long|invalid)|message is too long|method not found)/i.test(reason))) {
+			throw new UnsupportedRichMessage('Rich message rejected.', response.status);
+		}
+	}
 	if (body === null || !body.ok) {
 		throw new TelegramApiError(
 			describeFailure(response.status, body?.description),

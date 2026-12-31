@@ -1,5 +1,6 @@
-import { escapeHtml } from '../telegram/text';
+import { escapeAttribute, escapeHtml } from '../telegram/text';
 import { daysBetween, formatDayKey, todayKey } from '../time';
+import { isWebLink, NoteLinkTemplate, renderNoteLink } from './link';
 import { DayRange } from './scanner';
 import { TaskItem } from './task';
 
@@ -22,6 +23,11 @@ export interface TasksReport {
 	days: number;
 	/** Topic the search was limited to, empty when it covered the vault. */
 	topicCode: string;
+	/**
+	 * When set, tasks are grouped by the note they came from and each note is
+	 * headed by a link to it, in place of the topic header.
+	 */
+	noteLink: NoteLinkTemplate | null;
 }
 
 /** The reply to `/tasks`, as HTML for Telegram's parse mode. */
@@ -36,31 +42,66 @@ export function formatTasksReply(report: TasksReport): string {
 		return header.length > 0 ? `${header}\n\n${nothing}` : nothing;
 	}
 
+	if (report.noteLink !== null) {
+		return formatByNote(report.tasks, report.noteLink);
+	}
+
 	const lines: string[] = [];
 	if (header.length > 0) lines.push(header, '');
+	pushDays(lines, report.tasks);
+	return lines.join('\n').trimEnd();
+}
 
-	for (const [day, group] of groupByDay(report.tasks)) {
+/**
+ * One block per note, headed by a link to it. Tasks arrive sorted by day, so
+ * the notes come in the order of their nearest task.
+ */
+function formatByNote(
+	tasks: readonly TaskItem[],
+	noteLink: NoteLinkTemplate,
+): string {
+	const lines: string[] = [];
+	for (const [path, group] of groupBy(tasks, (task) => task.path)) {
+		lines.push(linkToNote(path, noteLink));
+		pushDays(lines, group);
+	}
+	return lines.join('\n').trimEnd();
+}
+
+function pushDays(lines: string[], tasks: readonly TaskItem[]): void {
+	for (const [day, group] of groupBy(tasks, (task) => task.due)) {
 		lines.push(`<b>${DAY_MARK} ${describeDay(day)}</b>`);
 		for (const task of group) {
 			lines.push(`· ${escapeHtml(shorten(task.text))}`);
 		}
 		lines.push('');
 	}
-	return lines.join('\n').trimEnd();
 }
 
-/** Days in the order they fall, each with the tasks due on it. */
-function groupByDay(tasks: readonly TaskItem[]): Map<string, TaskItem[]> {
-	const days = new Map<string, TaskItem[]>();
+/** The note's file name, linked when the template gives a web address. */
+export function linkToNote(path: string, noteLink: NoteLinkTemplate): string {
+	const name = escapeHtml(path.split('/').pop() ?? path);
+	const url = renderNoteLink(noteLink, path);
+	return isWebLink(url)
+		? `<a href="${escapeAttribute(url)}">${name}</a>`
+		: `<b>${name}</b>`;
+}
+
+/** Groups in the order their first task appears, keeping the tasks' order within. */
+function groupBy(
+	tasks: readonly TaskItem[],
+	key: (task: TaskItem) => string,
+): Map<string, TaskItem[]> {
+	const groups = new Map<string, TaskItem[]>();
 	for (const task of tasks) {
-		const group = days.get(task.due);
+		const group = groups.get(key(task));
 		if (group === undefined) {
-			days.set(task.due, [task]);
+			groups.set(key(task), [task]);
 		} else {
 			group.push(task);
 		}
 	}
-	return days;
+	return groups;
 }
 
 function describeDay(day: string): string {

@@ -6,11 +6,12 @@
  * lose whatever the user wrote.
  */
 
-import type { TopicRef } from '../settings';
+import type { NoteCommand, TopicRef } from '../settings';
 
 export type BotCommand =
 	| { name: 'tasks'; days: number; topic: string }
-	| { name: 'topics' };
+	| { name: 'topics' }
+	| { name: 'note'; note: NoteCommand };
 
 export type CommandParse =
 	| { ok: true; command: BotCommand }
@@ -91,6 +92,7 @@ export function parseCommand(
 	text: string,
 	botUsername: string,
 	topics: readonly TopicRef[],
+	notes: readonly NoteCommand[] = [],
 ): CommandParse | null {
 	// A command is one line. Anything longer is a note that happens to open
 	// with a slash, and it belongs in the vault rather than here.
@@ -125,7 +127,18 @@ export function parseCommand(
 		const topicAhead = suffixOf(name, topic.code.toLowerCase());
 		if (topicAhead !== null) return buildTasks(args, topicAhead, topic.code);
 	}
-	return null;
+	const matches = notes.filter((note) => note.name === name);
+	const note = matches[0];
+	if (!note) return null;
+	if (matches.length !== 1 || args.length) {
+		return { ok: false, error: 'Check the note command settings and send the command without arguments.' };
+	}
+	return { ok: true, command: { name: 'note', note } };
+}
+
+export function availableName(name: string, topics: readonly TopicRef[], others: readonly NoteCommand[]): boolean {
+	return isCommandName(name) && !others.some((other) => other.name === name)
+		&& parseCommand('/' + name, '', topics) === null;
 }
 
 /**

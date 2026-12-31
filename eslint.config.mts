@@ -9,6 +9,7 @@ export default tseslint.config(
 		'dist',
 		'esbuild.config.mjs',
 		'version-bump.mjs',
+		'note-commands.test.mjs',
 		'versions.json',
 		'main.js',
 		'package.json',

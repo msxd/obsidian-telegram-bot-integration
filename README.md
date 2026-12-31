@@ -110,6 +110,31 @@ plugin knows stays a message and is filed as a note, so nothing is swallowed by 
 The number in a command name is **days ahead of today**, so `/tasks2` is the same three days as
 `/tasks 3`. Any number works when typed by hand: `/tasks4` covers today plus four days.
 
+### Note commands
+
+Under **Note commands**, choose **Add command**, enter `shoppinglist` and select
+`[[Home/Lists#Shopping#Groceries]]`. Type `#` inside the brackets to search headings.
+The bot sends that section with its nested headings, stopping at the next heading of
+the same or higher level. Use `[[Home/Lists]]` to share the whole note except YAML
+frontmatter. Every allowed chat can request it, even if hidden from the command menu.
+After changing menu entries, press **Update commands**.
+
+Notes containing Markdown checkboxes use Telegram rich messages. The boxes show
+the saved state only. No clicks or edits are synced back. In rich replies the note
+link setting adds a plain filename, and URLs and embedded media remain text.
+If Telegram explicitly rejects the method or format, the bot uses the original text
+reply with checkbox symbols. A timeout does not trigger a duplicate send.
+
+Long lists are sent in order in several messages. A continued list uses an ellipsis
+for ancestors, and very deep items show a depth number. If delivery is uncertain,
+the bot stops without resending. Request the command again if the reply is incomplete.
+
+The saved path and heading chain must still match after a rename. Edit the command
+to choose the new target. Duplicate heading chains are rejected. Task and topic
+commands, including numbered variants, take precedence.
+
+Run `node note-commands.test.mjs` from the project root for offline tests with a mock vault and Telegram API.
+
 ### Topics
 
 A topic is a code word for one place in the vault. Add one under **Commands**: a code, and a
@@ -140,6 +165,18 @@ Tasks are read in the [Tasks](https://publish.obsidian.md/tasks/) plugin's emoji
 
 Notes are found through Obsidian's own metadata cache, so a search reads only the notes that
 actually hold checkboxes, and it never writes anything.
+
+### Links to notes
+
+**Advanced options** at the bottom of the settings can link a task reply back to your notes.
+Switched on, a reply groups tasks by the note they came from and names each note with a link,
+in place of the topic header. The link is a template:
+
+- `{vault}` is the vault name, `{notePath}` the note's path in the vault;
+- both are URL-encoded, so `https://{vault}.example.com/{notePath}` for `01. Notes/test.md` in
+  the vault `test` gives `https://test.example.com/01.%20Notes%2Ftest.md`;
+- Telegram only makes links of http and https addresses. Anything else, `obsidian://` included,
+  is sent as the plain note name.
 
 ## Privacy and safety
 

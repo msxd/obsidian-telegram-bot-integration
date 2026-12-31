@@ -19,6 +19,11 @@ export function escapeHtml(text: string): string {
 		.replace(/>/g, '&gt;');
 }
 
+/** Escapes a value for a double-quoted attribute, such as a link's `href`. */
+export function escapeAttribute(text: string): string {
+	return escapeHtml(text).replace(/"/g, '&quot;');
+}
+
 /**
  * Cuts a reply into messages Telegram will accept.
  *
@@ -57,4 +62,21 @@ function splitLine(line: string, limit: number): string[] {
 		pieces.push(line.slice(start, start + limit));
 	}
 	return pieces;
+}
+
+// Split before adding markup so each line is valid HTML on its own.
+export function formatLine(text: string, bold: boolean): string {
+	const parts: string[] = [];
+	let part = '';
+	const wrap = (s: string) => bold && s ? '<b>' + s + '</b>' : s;
+	for (const char of text) {
+		const escaped = escapeHtml(char);
+		if (part.length + escaped.length > MESSAGE_LIMIT - 7) {
+			parts.push(wrap(part));
+			part = '';
+		}
+		part += escaped;
+	}
+	parts.push(wrap(part));
+	return parts.join('\n');
 }
