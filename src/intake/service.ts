@@ -1,3 +1,4 @@
+import { Checkpoint, Pending } from './checkpoint';
 import { App, Notice, TFile } from 'obsidian';
 import { CommandService } from '../commands/service';
 import { saveAttachment } from '../inbox/media';
@@ -10,6 +11,7 @@ import {
 	downloadFile,
 	getFilePath,
 	getUpdates,
+	PermanentFileError,
 	redactToken,
 	setMessageReaction,
 	TelegramApiError,
@@ -47,6 +49,7 @@ export class IntakeService {
 	private readonly seenChats: ChatRef[] = [];
 	private generation = 0;
 	private running = false;
+	private worker: Promise<void> = Promise.resolve();
 	private status: IntakeStatus = { kind: 'stopped' };
 	private filed = 0;
 	private skipped = 0;
@@ -104,7 +107,7 @@ export class IntakeService {
 		this.reactionWarned = false;
 		const generation = ++this.generation;
 		this.setStatus({ kind: 'listening' });
-		void this.loop(generation);
+		this.worker = this.worker.then(() => this.loop(generation));
 	}
 
 	stop(): void {
@@ -125,16 +128,21 @@ export class IntakeService {
 			}
 
 			try {
+				const checkpoint = this.checkpoint();
+				await checkpoint.retryCleanup();
+				if (!this.isCurrent(generation)) return;
 				const updates = await getUpdates(
 					token,
-					this.plugin.settings.intake.offset,
+					checkpoint.offset,
 					POLL_TIMEOUT_SECONDS,
 				);
+				if (!this.isCurrent(generation)) return;
+				if (token !== this.plugin.settings.telegram.botToken) continue;
+				await this.consume(updates, checkpoint, generation, token);
 				if (!this.isCurrent(generation)) return;
 				if (this.status.kind !== 'listening') {
 					this.setStatus({ kind: 'listening' });
 				}
-				await this.consume(updates);
 			} catch (error) {
 				if (!this.isCurrent(generation)) return;
 				const conflict =
@@ -148,99 +156,95 @@ export class IntakeService {
 		}
 	}
 
-	private async consume(updates: unknown[]): Promise<void> {
-		if (updates.length === 0) return;
-
+	private async consume(
+		updates: unknown[],
+		checkpoint = this.checkpoint(),
+		generation = this.generation,
+		token = this.plugin.settings.telegram.botToken,
+	): Promise<void> {
 		for (const raw of updates) {
+			if (generation !== this.generation || token !== this.plugin.settings.telegram.botToken) return;
 			const parsed = parseUpdate(raw);
-			if (parsed === null) continue;
-
-			// The offset moves on even when filing fails. Staying put would ask
-			// for the same update forever and block everything behind it.
-			this.plugin.settings.intake.offset = parsed.updateId + 1;
-
-			if (parsed.message !== null) {
-				await this.file(parsed.message);
+			if (!parsed || !Number.isSafeInteger(parsed.updateId)) throw new Error('Missing update id');
+			if (parsed.updateId < checkpoint.offset) continue;
+			const pending = checkpoint.begin(parsed.updateId);
+			if (pending.sending) {
+				new Notice('A previous command reply may already have been sent. Send the command again if needed.');
+			} else if (parsed.message !== null) {
+				await this.file(parsed.message, checkpoint, pending);
 			} else if (parsed.skippedWithoutText) {
 				this.skipped++;
 			}
+			await checkpoint.confirm(pending);
+			this.notify();
 		}
-
-		await this.plugin.saveSettings();
-		this.notify();
 	}
 
-	private async file(message: IncomingMessage): Promise<void> {
-		// Remembered before the allowlist check: an unknown sender is exactly
-		// who the allowlist picker needs to offer.
+	private checkpoint(): Checkpoint {
+		const { app, settings } = this.plugin;
+		return new Checkpoint(app, settings.telegram.botToken, settings.intake.offset);
+	}
+
+	private async file(message: IncomingMessage, checkpoint: Checkpoint, pending: Pending): Promise<void> {
 		this.rememberChat(message.chat);
 		if (!isChatAllowed(this.plugin.settings, message.chat.id)) return;
-
-		// A command is answered in the chat instead of being filed as a note.
-		if (await this.commands.handle(message)) {
+		if (!pending.path && await this.commands.handle(message, () => {
+			pending.sending = true;
+			checkpoint.save(pending);
+		})) {
 			this.answered++;
 			return;
 		}
 
 		const target = resolveTarget(this.plugin.settings.inbox, message);
-		try {
-			const links = await this.saveAttachments(message, target);
-			await writeMessage(this.plugin.app.vault, target, message, {
-				links,
-				separate: target.separate,
-			});
-			this.filed++;
-			this.lastPath = target.path;
-			await this.react(message);
-		} catch (error) {
-			// One unwritable path must not stop the queue.
-			new Notice(`Could not save a message to ${target.path}`);
-			console.error('Telegram Vault Bot: writing a message failed', error);
+		const vault = this.plugin.app.vault;
+		if (pending.path) {
+			const previous = vault.getFileByPath(pending.path);
+			if (previous && (await vault.read(previous)).includes(pending.marker)) return;
 		}
+		pending.path = target.path;
+		checkpoint.save(pending);
+		const { links, warnings } = await this.saveAttachments(message, target, checkpoint, pending);
+		await writeMessage(vault, target, message, {
+			links, separate: target.separate, marker: pending.marker,
+		});
+		for (const warning of warnings) new Notice(warning, 10000);
+		this.filed++;
+		this.lastPath = target.path;
+		await this.react(message);
 	}
 
-	/**
-	 * Downloads the attachments and returns embeds for them.
-	 *
-	 * A file that cannot be fetched is reported and skipped rather than thrown:
-	 * the caption is still worth saving, and Telegram refuses files over 20 MB,
-	 * which is a normal thing to run into rather than a failure of the queue.
-	 */
 	private async saveAttachments(
 		message: IncomingMessage,
 		target: RoutingTarget,
-	): Promise<string[]> {
-		if (message.attachments.length === 0) return [];
-
+		checkpoint: Checkpoint,
+		pending: Pending,
+	): Promise<{ links: string[]; warnings: string[] }> {
 		const token = this.plugin.settings.telegram.botToken;
 		const links: string[] = [];
-
+		const warnings: string[] = [];
 		for (const [index, attachment] of message.attachments.entries()) {
+			let data: ArrayBuffer;
 			try {
 				const remotePath = await getFilePath(token, attachment.fileId);
-				const data = await downloadFile(token, remotePath);
-				const file = await saveAttachment(
-					this.plugin.app.vault,
-					target.mediaFolder,
-					attachment,
-					message,
-					index,
-					data,
-				);
-				links.push(embedFor(this.plugin.app, file, target.path));
+				data = await downloadFile(token, remotePath);
 			} catch (error) {
-				const reason =
-					error instanceof TelegramApiError
-						? error.message
-						: 'it could not be saved';
-				new Notice(`Skipped a ${attachment.kind}: ${reason}`);
-				console.error(
-					'Telegram Vault Bot: saving an attachment failed',
-					redactToken(String(error), token),
-				);
+				if (!(error instanceof PermanentFileError)) throw error;
+				const warning = 'Attachment skipped (' + attachment.kind + '). ' + error.message;
+				links.push('> ' + warning);
+				warnings.push(warning);
+				continue;
 			}
+			const file = await saveAttachment(
+				this.plugin.app.vault, target.mediaFolder, attachment, message, index, data,
+				pending.media[index], (path) => {
+					pending.media[index] = path;
+					checkpoint.save(pending);
+				},
+			);
+			links.push(embedFor(this.plugin.app, file, target.path));
 		}
-		return links;
+		return { links, warnings };
 	}
 
 	/**

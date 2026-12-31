@@ -34,6 +34,20 @@ export class TelegramApiError extends Error {
 	}
 }
 
+export class PermanentFileError extends TelegramApiError {}
+
+/** Only explicit file-specific rejections can be acknowledged without the bytes. */
+function checkFileRefusal(status: number, body: TelegramResponse | null): void {
+	if (status !== 400 || body?.ok !== false || body.errorCode !== 400) return;
+	switch (body.description?.trim().toLowerCase()) {
+		case 'bad request: file is too big':
+			throw new PermanentFileError('The file exceeds the Telegram bot download limit. Please resend a smaller file.', status);
+		case 'bad request: invalid file_id':
+		case 'bad request: wrong file identifier/http url specified':
+			throw new PermanentFileError('Telegram rejected the file identifier. Please upload the file again as a new attachment.', status);
+	}
+}
+
 class UnsupportedRichMessage extends TelegramApiError {}
 
 /** False only after a definite API rejection. A lost response may mean success. */
@@ -108,9 +122,7 @@ export async function getUpdates(
 /**
  * Lists the chats that have written to the bot recently, newest first.
  *
- * Reads the update queue with a negative offset, which returns the tail of the
- * queue *without* confirming it. A positive offset would delete those updates
- * from Telegram, and message intake would never see them.
+ * Peek at the oldest pending updates. Negative offsets discard the backlog.
  *
  * Telegram only keeps unconfirmed updates for 24 hours, so this returns
  * nothing for a bot nobody has written to lately.
@@ -121,7 +133,7 @@ export async function getRecentChats(token: string): Promise<ChatRef[]> {
 	return collectChats(
 		asArray(
 			await call(token, 'getUpdates', {
-				offset: -UPDATE_LIMIT,
+				offset: 0,
 				limit: UPDATE_LIMIT,
 				timeout: 0,
 			}),
@@ -234,6 +246,7 @@ export async function downloadFile(
 		throw new TelegramApiError(`Could not download the file: ${reason}`);
 	}
 	if (response.status !== 200) {
+		if (response.status === 400) checkFileRefusal(response.status, parseBody(response.text));
 		throw new TelegramApiError(
 			describeFailure(response.status),
 			response.status,
@@ -262,6 +275,7 @@ async function call(
 	}
 
 	const body = parseBody(response.text);
+	if (method === 'getFile') checkFileRefusal(response.status, body);
 	if (method === 'sendRichMessage' && body?.ok === false) {
 		const reason = body.description ?? '';
 		if ((response.status === 404 && /^(?:not found|method not found)$/i.test(reason)) ||
@@ -314,6 +328,7 @@ function findChat(update: unknown): ChatRef | null {
 }
 
 interface TelegramResponse {
+	errorCode?: number;
 	ok: boolean;
 	description?: string;
 	result?: unknown;
@@ -333,6 +348,7 @@ function parseBody(text: string): TelegramResponse | null {
 		if (typeof body.ok !== 'boolean') return null;
 		return {
 			ok: body.ok,
+			errorCode: typeof body.error_code === 'number' ? body.error_code : undefined,
 			description:
 				typeof body.description === 'string'
 					? body.description

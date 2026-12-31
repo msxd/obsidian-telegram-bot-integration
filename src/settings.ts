@@ -90,10 +90,7 @@ export interface CommandsSettings {
 export interface IntakeSettings {
 	/** Whether the plugin is listening for messages. */
 	enabled: boolean;
-	/**
-	 * Next update id to ask Telegram for. Persisted so a reload neither refiles
-	 * what was already saved nor skips what was not.
-	 */
+	/** Legacy offset imported once by the local intake checkpoint. */
 	offset: number;
 	/**
 	 * Emoji the bot reacts with once a message has been saved. Empty means no

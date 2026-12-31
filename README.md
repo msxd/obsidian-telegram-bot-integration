@@ -91,8 +91,20 @@ editor shows a live preview of the path against a sample message, so there is no
 
 A path that already exists is appended to rather than overwritten, which is what makes
 `Journal/{{messageDate:YYYY-MM}}.md` collect a month of messages in one note. Attachments are
-downloaded into the media folder and embedded in the note; a file Telegram refuses to hand over
-is skipped with a notice, and the text of the message is still saved.
+downloaded into the media folder and embedded in the note.
+
+### Delivery and retries
+
+The receiver saves its position locally per bot and vault after each saved or intentionally
+ignored update. A pending write records paths and a random identifier locally. A matching
+temporary HTML comment prevents duplicate appends after an interrupted write. The receiver
+removes its exact comment after verifying the saved offset. If cleanup fails, the next poll
+retries only the recorded note and marker. Leave the comment in place during retries.
+Older comments without a recorded cleanup job are left alone. Deleting a confirmed note
+does not rewind the queue.
+A temporary or unclear download failure or a failed write stops the batch and retries in order. Check the receiving status
+and fix the cause promptly. Telegram retains pending updates for at most 24 hours.
+A failed reaction does not cause a second write. Run only one receiver for each bot.
 
 ## Commands
 
@@ -195,12 +207,24 @@ in place of the topic header. The link is a template:
 ## What it does not do yet
 
 - Albums arrive from Telegram as separate messages, and each one is filed on its own.
-- Files larger than 20 MB cannot be downloaded by a bot; the attachment is skipped and the text
-  is still saved.
+- If Telegram explicitly rejects an oversized file or an invalid file identifier, the plugin
+  saves the caption and a skipped attachment notice. Obsidian explains how to resend the file.
+- Reloading the plugin during a download can occasionally cause a duplicate.
+- An explanatory line between nested tasks can break their visual grouping in Telegram.
+- In groups, check the bot token first. Without a known username the bot cannot distinguish
+  a command addressed to another bot.
+- A single-line code fence can confuse list detection. A line of dashes immediately below
+  text can be a Setext heading. Leave a blank line before a horizontal rule.
+- Receiver selection and races during device handover are deferred to the single-receiver branch.
 - Edited messages are ignored on purpose, so an edit cannot land in a note a second time.
 - Receiving is long polling only, without webhooks.
 - Overdue tasks are not reported.
 - There is no schedule: the bot answers when asked, and does not send anything on its own.
+
+## AI-assisted development
+
+AI tools were used during development. The maintainer is responsible for the final
+implementation and releases.
 
 ## Development
 

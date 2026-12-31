@@ -58,7 +58,7 @@ const storage = new Map();
 app.loadLocalStorage = key => structuredClone(storage.get(key));
 app.saveLocalStorage = (key,value) => storage.set(key,structuredClone(value));
 let serial = 0;
-const intake = new IntakeService({app, settings,saveSettings:async()=>{}});
+const intake = new IntakeService({app, settings});
 async function send(text='/shoppinglist',id=1) {
 	sends.length = 0;
 	await intake.consume([{update_id:++serial,message:{chat:{type:'supergroup',id,title:'Mock'},text,is_topic_message:true,message_thread_id:5}}]);
@@ -245,6 +245,7 @@ try {
 	console.error=()=>{};
 	await send();
 	assert.equal(sends.length,2);
+	await intake.consume([{update_id:serial,message:{chat:{id:1,type:'private'},text:'/shoppinglist'}}]);
 	assert.equal(sends.length,2);
 } finally { console.error=originalError; richFailure=undefined; failAt=1; }
 source = Array.from({length:25},(_,i)=>'  '.repeat(i)+'- [x] item'+i).join('\n');
@@ -252,3 +253,252 @@ await send();
 validatePages();
 assert.equal(sends[0].rich_message.html.match(/checkbox/g).length,25);
 console.log('Rich limits, deep nesting, second-page fallback and ambiguous delivery passed');
+
+const files = new Map();
+const binary = new Map();
+const vault = {
+	getFileByPath: path=>files.has(path)||binary.has(path)?{path,extension:path.split('.').pop()}:null,
+	getAbstractFileByPath: path=>({path}),
+	create: async(path,text)=>{files.set(path,text); return {path};},
+	read: async file=>files.get(file.path),
+	process: async(file,fn)=>{
+		const text=fn(files.get(file.path));
+		if (failWrite) throw new Error('disk full');
+		files.set(file.path,text);
+	},
+	createBinary: async(path,data)=>{binary.set(path,data);return {path};},
+	readBinary: async file=>binary.get(file.path),
+};
+vault.getAbstractFileByPath=path=>path==='media'?{path}:vault.getFileByPath(path);
+const cfg = mergeSettings({});
+cfg.telegram.allowedChats=[{id:1,type:'private'}];
+cfg.telegram.botToken='123:fake';
+cfg.intake.reaction='';
+Object.assign(cfg.inbox.fallback,{path:'inbox.md',heading:'',mediaPath:'media'});
+const db = new Map([['msxd-telegram-offset',10]]);
+let failWrite=true, failOffset=false;
+const fakeApp={vault,fileManager:{generateMarkdownLink:f=>'[['+f.path+']]'},
+	loadLocalStorage:k=>structuredClone(db.get(k)),
+	saveLocalStorage:(k,v)=>{
+		if(failOffset && v.offset && !v.pending) throw new Error('checkpoint failed');
+		db.set(k,structuredClone(v));
+	}};
+const receiver=()=>new IntakeService({app:fakeApp,settings:cfg});
+const update=(id,text)=>({update_id:id,message:{chat:{type:'private',id:1},message_id:id,text}});
+const batch=[update(9,'already acknowledged'),update(10,'first'),update(11,'second'),update(12,'third')];
+const offset=()=>db.get('msxd-intake-123').offset;
+await assert.rejects(receiver().consume(batch),/disk full/);
+assert.equal(offset(),11);
+assert.equal(files.get('inbox.md').split('\n')[0],'first');
+assert.doesNotMatch(files.get('inbox.md'),/second|third|already acknowledged/);
+failWrite=false;
+failOffset=true;
+await assert.rejects(receiver().consume(batch),/checkpoint failed/);
+assert.equal(offset(),11);
+assert.match(files.get('inbox.md'),/second/);
+assert.ok(files.get('inbox.md').includes(db.get('msxd-intake-123').pending.marker));
+failOffset=false;
+await receiver().checkpoint().retryCleanup();
+await receiver().consume(batch);
+assert.equal(offset(),13);
+assert.doesNotMatch(files.get('inbox.md'),/tvb:/);
+assert.deepEqual(files.get('inbox.md').match(/first|second|third/g),['first','second','third']);
+files.clear();
+await receiver().consume(batch);
+assert.equal(files.size,0);
+await receiver().consume([{update_id:13,edited_message:{}},{update_id:14,message:{chat:{id:2,type:'private'},text:'denied'}}]);
+assert.equal(offset(),15);
+assert.equal(files.size,0);
+const media=update(15,'caption');
+media.message.document={file_id:'id',file_name:'test.jpg',file_unique_id:'unique'};
+const request = api.requestUrl;
+let downloadFails=true;
+api.requestUrl = async ({url,body})=>{
+	if(url.endsWith('/getUpdates')){
+		assert.equal(JSON.parse(body).offset,0);
+		return {status:200,text:'{"ok":true,"result":[]}'};
+	}
+	if(url.endsWith('/getFile')) return {status:200,text:'{"ok":true,"result":{"file_path":"test.jpg"}}'};
+	if(downloadFails) throw new Error('network');
+	return {status:200,arrayBuffer:new Uint8Array([1,2]).buffer};
+};
+await mod.exports.getRecentChats('123:fake');
+await assert.rejects(receiver().consume([media]),/network/);
+assert.equal(offset(),15);
+downloadFails=false;
+files.set('inbox.md','before');
+failWrite=true;
+await assert.rejects(receiver().consume([media]),/disk full/);
+assert.equal(binary.size,1);
+assert.equal(offset(),15);
+failWrite=false;
+await receiver().consume([media]);
+assert.equal(binary.size,1);
+assert.equal(offset(),16);
+assert.match(files.get('inbox.md'),/caption/);
+assert.doesNotMatch(files.get('inbox.md'),/tvb:/);
+api.requestUrl=request;
+console.log('Migration, failed batch, checkpoint recovery, note deletion, skips and media retry passed');
+
+source = 'Body\n\n<!-- tvb:11111111-1111-1111-1111-111111111111 -->';
+assert.equal(await send(),'Body');
+const polling = receiver();
+const polls=[];
+let waits=0;
+polling.wait=async()=>{waits++;failWrite=false;};
+failWrite=true;
+api.requestUrl=async({url,body})=>{
+	assert.ok(url.endsWith('/getUpdates'));
+	polls.push(JSON.parse(body).offset);
+	if(polls.length===3) polling.stop();
+	return {status:200,text:JSON.stringify({ok:true,result:[update(16,'retry'),update(17,'next')]})};
+};
+polling.start();
+await polling.worker;
+assert.equal(waits,1);
+assert.deepEqual(polls,[16,16,18]);
+assert.deepEqual(files.get('inbox.md').match(/retry|next/g),['retry','next']);
+api.requestUrl=request;
+const commandUpdate=update(18,'/topics');
+sends.length=0;
+failOffset=true;
+await assert.rejects(receiver().consume([commandUpdate]),/checkpoint failed/);
+failOffset=false;
+await receiver().consume([commandUpdate]);
+assert.equal(sends.length,1);
+assert.equal(offset(),19);
+cfg.intake.reaction='👍';
+try {
+	console.error=()=>{};
+	api.requestUrl=async()=>{throw new Error('reaction failed');};
+	await receiver().consume([update(19,'reaction')]);
+	assert.equal(offset(),20);
+} finally {api.requestUrl=request;console.error=originalError;}
+console.log('Mock long polling, marker filtering, command recovery and reaction failure passed');
+
+cfg.intake.reaction='';
+const oldComment='<!-- tvb:11111111-2222-4333-8444-555555555555 -->';
+const userText='Original\n<!-- personal -->\n'+oldComment+'\n';
+files.set('inbox.md',userText);
+files.set('untouched.md',userText);
+const state=()=>db.get('msxd-intake-123');
+const storedWrite=fakeApp.saveLocalStorage;
+fakeApp.saveLocalStorage=(k,v)=>{
+	if(v.offset===21 && !v.pending) return;
+	storedWrite(k,v);
+};
+const incoming=update(20,'new text');
+await assert.rejects(receiver().consume([incoming]),/not persisted/);
+assert.equal(offset(),20);
+const exact=state().pending.marker;
+assert.ok(files.get('inbox.md').includes(exact));
+fakeApp.saveLocalStorage=storedWrite;
+const processNote=vault.process;
+let cleanupCalls=0;
+vault.process=async(file,fn)=>{
+	assert.equal(file.path,'inbox.md');
+	assert.equal(offset(),21);
+	cleanupCalls++;
+	throw new Error('cleanup interrupted');
+};
+const warn=console.warn;
+try {
+	console.warn=()=>{};
+	await receiver().consume([incoming]);
+} finally { console.warn=warn; }
+assert.equal(cleanupCalls,1);
+assert.deepEqual(state().cleanup,[{path:'inbox.md',marker:exact}]);
+assert.equal(offset(),21);
+await receiver().consume([incoming]);
+assert.equal(cleanupCalls,1);
+assert.ok(files.get('inbox.md').includes(exact));
+files.set('inbox.md',files.get('inbox.md')+'\nUser addition\n');
+vault.process=processNote;
+const restarted=receiver();
+api.requestUrl=async({url,body})=>{
+	assert.ok(url.endsWith('/getUpdates'));
+	assert.equal(JSON.parse(body).offset,21);
+	restarted.stop();
+	return {status:200,text:'{"ok":true,"result":[]}'};
+};
+restarted.start();
+await restarted.worker;
+api.requestUrl=request;
+assert.deepEqual(state().cleanup,[]);
+assert.equal(files.get('inbox.md'),userText+'\nnew text\n\nUser addition\n');
+assert.equal(files.get('untouched.md'),userText);
+const after=update(21,'after cleanup');
+fakeApp.saveLocalStorage=(k,v)=>{
+	if(v.offset===22 && !v.cleanup?.length) throw new Error('failed to clear job');
+	storedWrite(k,v);
+};
+try {console.warn=()=>{};await receiver().consume([after]);} finally {console.warn=warn;}
+assert.equal(offset(),22);
+assert.equal(state().cleanup.length,1);
+assert.ok(!files.get('inbox.md').includes(state().cleanup[0].marker));
+fakeApp.saveLocalStorage=storedWrite;
+await receiver().checkpoint().retryCleanup();
+await receiver().consume([after]);
+assert.deepEqual(state().cleanup,[]);
+assert.equal(files.get('inbox.md').match(/after cleanup/g).length,1);
+assert.equal(files.get('inbox.md').match(/<!-- tvb:/g).length,1);
+source='- [ ] Keep\n'+oldComment+'\n<!-- personal -->';
+const safeReply=await send();
+assert.doesNotMatch(safeReply,/tvb:/);
+assert.match(safeReply,/personal/);
+console.log('Temporary marker lifecycle, cleanup restart, failed job removal and comment preservation passed');
+
+cfg.inbox.fallback.path='incoming.MD';
+files.set('incoming.MD','<!-- user -->\n');
+const refused=update(22,'keep caption');
+refused.message.document=media.message.document;
+const nextUpdate=update(23,'after rejected attachment');
+const refusal=(status,description,code=status)=>({status,text:JSON.stringify({ok:false,error_code:code,description})});
+const tooBig='Bad Request: file is too big';
+const savedNoticeCount=notices.length;
+for(const failure of [
+	refusal(429,tooBig),refusal(500,tooBig),refusal(400,tooBig,429),
+	refusal(400,'Bad Request: temporary file server error'),refusal(404,'Not Found'),
+	{status:400,text:'Bad Request: file is too big'},new Error(tooBig)
+]){
+	api.requestUrl=async()=>{if(failure instanceof Error) throw failure;return failure;};
+	await assert.rejects(receiver().consume([refused,nextUpdate]));
+	assert.equal(offset(),22);
+	assert.equal(files.get('incoming.MD'),'<!-- user -->\n');
+}
+api.requestUrl=async()=>refusal(400,tooBig);
+failWrite=true;
+await assert.rejects(receiver().consume([refused,nextUpdate]),/disk full/);
+assert.equal(offset(),22);
+assert.equal(notices.length,savedNoticeCount);
+failWrite=false;
+await receiver().consume([refused,nextUpdate]);
+assert.equal(offset(),24);
+assert.match(files.get('incoming.MD'),/<!-- user -->[\s\S]*Attachment skipped \(document\)[\s\S]*keep caption[\s\S]*after rejected attachment/);
+assert.doesNotMatch(files.get('incoming.MD'),/tvb:/);
+assert.equal(notices.length,savedNoticeCount+1);
+assert.match(notices.at(-1),/download limit.*resend a smaller file/);
+await receiver().consume([refused,nextUpdate]);
+assert.equal(notices.length,savedNoticeCount+1);
+const noCaption=update(24,'');
+noCaption.message.document=media.message.document;
+api.requestUrl=async({url})=>url.endsWith('/getFile')
+	? {status:200,text:'{"ok":true,"result":{"file_path":"test.jpg"}}'}
+	: refusal(400,tooBig);
+await receiver().consume([noCaption]);
+assert.equal(offset(),25);
+assert.equal(files.get('incoming.MD').match(/Attachment skipped/g).length,2);
+api.requestUrl=async()=>refusal(400,'Bad Request: invalid file_id');
+await receiver().consume([{...noCaption,update_id:25}]);
+assert.equal(offset(),26);
+assert.match(notices.at(-1),/identifier.*upload/);
+assert.doesNotMatch(files.get('incoming.MD'),/tvb:/);
+api.requestUrl=request;
+const oldPath=file.path;
+file.path=target.path='incoming.MD';
+file.extension='MD';
+source='uppercase note\n'+oldComment+'\n<!-- user -->';
+assert.equal(await send(),'uppercase note\n&lt;!-- user --&gt;');
+file.path=target.path=oldPath;
+file.extension='md';
+console.log('Explicit refusal, ambiguous errors, failed writes, caption, queue progress and uppercase Markdown passed');

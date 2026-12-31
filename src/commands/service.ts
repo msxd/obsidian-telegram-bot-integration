@@ -28,7 +28,7 @@ export class CommandService {
 	 * @returns true when the message was a command, whether or not answering it
 	 * worked. A command that failed to send is still not a note.
 	 */
-	async handle(message: IncomingMessage): Promise<boolean> {
+	async handle(message: IncomingMessage, beforeSend: () => void): Promise<boolean> {
 		const parsed = parseCommand(
 			message.text,
 			this.plugin.settings.telegram.botUsername,
@@ -37,6 +37,8 @@ export class CommandService {
 		);
 		if (parsed === null) return false;
 
+		// Persist the attempt outside the catch. A failed checkpoint must stop intake.
+		beforeSend();
 		try {
 			const reply = parsed.ok
 				? await this.run(parsed.command)

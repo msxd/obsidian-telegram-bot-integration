@@ -11,6 +11,7 @@ export interface WriteOptions {
 	links?: string[];
 	/** Put a horizontal rule before a message appended to an existing note. */
 	separate?: boolean;
+	marker?: string;
 }
 
 /**
@@ -26,11 +27,12 @@ export async function writeMessage(
 	options: WriteOptions = {},
 ): Promise<void> {
 	const separate = options.separate === true;
-	const block = buildBlock(target.heading, message.text, options.links ?? []);
+	const block = buildBlock(target.heading, message.text, options.links ?? [])
+		+ (options.marker ? '\n' + options.marker + '\n' : '');
 
 	const existing = vault.getFileByPath(target.path);
 	if (existing !== null) {
-		await appendBlock(vault, existing, block, separate);
+		await appendBlock(vault, existing, block, separate, options.marker);
 		return;
 	}
 
@@ -42,7 +44,7 @@ export async function writeMessage(
 		// The note may have appeared between the lookup and the create.
 		const created = vault.getFileByPath(target.path);
 		if (created === null) throw error;
-		await appendBlock(vault, created, block, separate);
+		await appendBlock(vault, created, block, separate, options.marker);
 	}
 }
 
@@ -69,8 +71,10 @@ async function appendBlock(
 	file: TFile,
 	block: string,
 	separate: boolean,
+	marker?: string,
 ): Promise<void> {
 	await vault.process(file, (data) => {
+		if (marker && data.includes(marker)) return data;
 		// An empty note has nothing above to separate from.
 		const rule = separate && data.trim().length > 0 ? `${RULE}\n\n` : '';
 		return `${data}${separatorFor(data)}${rule}${block}`;
