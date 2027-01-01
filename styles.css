@@ -81,7 +81,70 @@
 	font-weight: var(--font-semibold);
 }
 
+.msxd-menu {
+	border: 0;
+	min-width: 0;
+	padding: 0;
+}
+
+.msxd-menu-editor,
+.msxd-menu-preview {
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+	max-height: 36vh;
+}
+
+.msxd-menu-preview {
+	max-height: 18vh;
+}
+
+.msxd-menu-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+	align-items: center;
+	gap: var(--size-4-2);
+	margin-bottom: var(--size-4-2);
+}
+
+.msxd-menu-row label,
+.msxd-menu-actions {
+	display: flex;
+	gap: var(--size-4-2);
+	align-items: center;
+}
+
+.msxd-menu-row code {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.msxd-menu-row input[type='text'] {
+	width: 100%;
+	min-width: 0;
+}
+
+.msxd-menu-actions {
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	margin-top: var(--size-4-3);
+}
+
 .msxd-help ul {
 	margin: var(--size-2-1) 0;
 	padding-left: var(--size-4-5);
+}
+
+.msxd-command-list .setting-item-control {
+	flex-wrap: wrap;
+}
+
+.msxd-command-list .setting-item {
+	flex-direction: column;
+	align-items: stretch;
+	gap: var(--size-4-2);
+}
+
+.msxd-command-list .setting-item-control input[type='text']:nth-of-type(2) {
+	flex: 1 1 15em;
+	min-width: 0;
 }

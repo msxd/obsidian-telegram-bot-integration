@@ -1,4 +1,5 @@
-import { App, normalizePath, TFile, TFolder, Vault } from 'obsidian';
+import { App, getFrontMatterInfo, normalizePath, TFile, TFolder, Vault } from 'obsidian';
+import { matchesSource, sections, uniqueSection } from '../commands/note';
 import { dayKeyAhead, todayKey } from '../time';
 import { parseTaskLine, TaskItem } from './task';
 
@@ -6,7 +7,7 @@ import { parseTaskLine, TaskItem } from './task';
 export type TaskScope =
 	| { kind: 'vault' }
 	| { kind: 'folder'; path: string }
-	| { kind: 'file'; path: string };
+	| { kind: 'file'; path: string; headings?: string[] };
 
 /**
  * Inclusive range of days. Kept as `YYYY-MM-DD` strings because that form
@@ -29,6 +30,16 @@ export function createRange(days: number): DayRange {
  * file that is not a note.
  */
 export function resolveScope(app: App, path: string): TaskScope | null {
+	if (path.startsWith('[[')) {
+		const match = /^\[\[([^[\]|]+)\]\]$/.exec(path);
+		const [name, ...headings] = (match?.[1] ?? '').split('#');
+		if (!name || headings.some(part => !part.trim())) return null;
+		const exact = /\.md$/i.test(name) ? name : name + '.md';
+		const note = app.vault.getFileByPath(exact);
+		if (!note || note.path !== exact || note.extension.toLowerCase() !== 'md') return null;
+		if (headings.length && !uniqueSection(sections(app, note), headings)) return null;
+		return { kind: 'file', path: exact, headings };
+	}
 	const normalized = normalizePath(path);
 	if (normalized.length === 0 || normalized === '/') return { kind: 'vault' };
 
@@ -45,14 +56,23 @@ export async function collectTasks(
 	app: App,
 	scope: TaskScope,
 	range: DayRange,
-): Promise<TaskItem[]> {
+): Promise<TaskItem[] | null> {
 	const tasks: TaskItem[] = [];
 
 	for (const file of listFiles(app, scope)) {
-		if (!mayHaveTasks(app, file)) continue;
+		const names = scope.kind === 'file' ? scope.headings : undefined;
+		if (!names?.length && !mayHaveTasks(app, file)) continue;
 
 		const content = await app.vault.cachedRead(file);
-		for (const line of content.split('\n')) {
+		let lines = content.split(/\r?\n/);
+		if (names?.length) {
+			const outline = sections(app, file);
+			const first = content.slice(0, getFrontMatterInfo(content).contentStart).split('\n').length - 1;
+			const section = uniqueSection(outline, names);
+			if (!section || !matchesSource(lines, first, outline)) return null;
+			lines = lines.slice(section.start + 1, section.end);
+		}
+		for (const line of lines) {
 			const task = parseTaskLine(line);
 			if (task === null || task.done) continue;
 			// A task without a due date sorts below `from` and drops out here.

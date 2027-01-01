@@ -1,3 +1,4 @@
+import { dayKeyAhead } from '../time';
 import { NoteList, RichNote } from './note-list';
 import { App, getFrontMatterInfo, TFile } from 'obsidian';
 import type { NoteCommand, NoteLinkSettings } from '../settings';
@@ -35,7 +36,7 @@ export function uniqueSection(items: Section[], names: string[]): Section | unde
 }
 
 // A cached outline can lag behind edits. Never trust stale section boundaries.
-function matchesSource(lines: string[], first: number, items: Section[]): boolean {
+export function matchesSource(lines: string[], first: number, items: Section[]): boolean {
 	const byLine = new Map(items.map((item) => [item.start, item]));
 	let fence = '';
 	let count = 0;
@@ -77,7 +78,7 @@ export async function noteReply(app: App, note: NoteCommand, links: NoteLinkSett
 	const first = selected?.start ?? bodyStart;
 	const end = Math.min(selected?.end ?? lines.length, lines.length);
 	const titles = new Map(items.map((section) => [section.start, section]));
-	const rich = new NoteList();
+	const rich = new NoteList(note.filters, note.filters?.days === undefined ? undefined : dayKeyAhead(note.filters.days));
 	const output: string[] = [];
 	let hasContent = false;
 	for (let i = first; i < end; i++) {
@@ -92,8 +93,10 @@ export async function noteReply(app: App, note: NoteCommand, links: NoteLinkSett
 			if (/^ {0,3}(?:=+|-+)\s*$/.test(lines[i + 1] ?? '') && !/^ {0,3}#/.test(line)) i++;
 			if (title !== selected) hasContent = true;
 		} else {
+			const rendered = rich.line(line);
+			if (rendered === null) continue;
 			if (line.trim()) hasContent = true;
-			output.push(formatLine(rich.line(line), false));
+			output.push(formatLine(rendered, false));
 		}
 	}
 	if (!hasContent) return 'The configured note or section is empty.';

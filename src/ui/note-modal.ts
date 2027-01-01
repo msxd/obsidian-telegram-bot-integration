@@ -1,8 +1,9 @@
 import { AbstractInputSuggest, App, Modal, Notice, Setting, TFile } from 'obsidian';
 import { sections, uniqueSection } from '../commands/note';
+import { commandsBusy, pendingCommandWrites } from './command-menu-modal';
 import { availableName } from '../commands/parse';
 import type MSXDTelegramPlugin from '../main';
-import type { NoteCommand } from '../settings';
+import { MAX_FILTER_DAYS, type NoteCommand, type TaskFilters } from '../settings';
 
 function link(path: string, headings: string[]): string {
 	return '[[' + [path.includes('/') && !path.endsWith('.md.md') ? path.replace(/\.md$/, '') : path, ...headings].join('#') + ']]';
@@ -16,8 +17,9 @@ function findFile(app: App, query: string): TFile | undefined {
 	return matches.length === 1 ? matches[0] : undefined;
 }
 
-class LinkSuggest extends AbstractInputSuggest<string> {
-	constructor(private readonly owner: App, private readonly input: HTMLInputElement) {
+export class LinkSuggest extends AbstractInputSuggest<string> {
+	constructor(private readonly owner: App, private readonly input: HTMLInputElement,
+		private readonly selected?: (value: string) => void) {
 		super(owner, input);
 	}
 
@@ -44,6 +46,7 @@ class LinkSuggest extends AbstractInputSuggest<string> {
 
 	selectSuggestion(value: string): void {
 		this.setValue(value);
+		this.selected?.(value);
 		this.close();
 		this.input.focus();
 		this.input.setSelectionRange(value.length - 2, value.length - 2);
@@ -62,10 +65,11 @@ export class NoteModal extends Modal {
 		this.setTitle('Note command');
 		const { contentEl, note } = this;
 		contentEl.addClass('msxd-stacked-modal');
+		const editing = this.plugin.settings.commands.notes.includes(note);
 		let name = note.name;
-		let menu = note.menu;
 		let input: HTMLInputElement;
-		new Setting(contentEl).setName('Command').addText((field) => {
+		const command = new Setting(contentEl).setName('Command');
+		command.addText((field) => {
 			field.setPlaceholder('/shoppinglist').setValue(name).onChange((value) => {
 				name = value.trim().replace(/^\//, '').toLowerCase();
 			});
@@ -77,12 +81,37 @@ export class NoteModal extends Modal {
 				input = field.inputEl;
 				this.suggest = new LinkSuggest(this.app, input);
 			});
-		new Setting(contentEl).setName('Show in the command menu').addToggle((toggle) => {
-			toggle.setValue(menu).onChange((value) => { menu = value; });
-		});
+		const { done, dated, days } = note.filters ?? {};
+		let status = done === undefined ? 'all' : done ? 'done' : 'open';
+		let date = dated === undefined ? 'all' : dated ? 'dated' : 'undated';
+		let period = days === undefined ? 'all' : days === 0 ? 'today' : days === 1 ? 'tomorrow' : 'custom';
+		let count = String(days ?? 2);
+		new Setting(contentEl).setName('Task status')
+			.setDesc('Filters only affect task lines. Other note text stays in the reply.')
+			.addDropdown(field => field.addOptions({ all: 'All tasks', open: 'Incomplete', done: 'Completed' })
+				.setValue(status).onChange(value => { status = value; }));
+		new Setting(contentEl).setName('Due date')
+			.setDesc('Uses the due date marked with 📅, for example 📅 2027-01-15.')
+			.addDropdown(field => field.addOptions({ all: 'Any', dated: 'With due date', undated: 'Without due date' })
+				.setValue(date).onChange(value => { date = value; }));
+		const limit = new Setting(contentEl).setName('Due through')
+			.setDesc('Includes overdue tasks and the selected local day. A cutoff requires a due date.');
+		const custom = new Setting(contentEl).setName('Days from today')
+			.addText(field => field.setValue(count).onChange(value => { count = value.trim(); }));
+		custom.settingEl.hidden = period !== 'custom';
+		limit.addDropdown(field => field.addOptions({
+			all: 'No cutoff', today: 'Today', tomorrow: 'Tomorrow', custom: 'In N days',
+		}).setValue(period).onChange(value => {
+			period = value;
+			custom.settingEl.hidden = period !== 'custom';
+		}));
 		new Setting(contentEl).addButton((button) => {
 			button.setButtonText('Save').setCta().onClick(async () => {
 				const { notes, topics } = this.plugin.settings.commands;
+				if (editing && !notes.includes(note)) {
+					new Notice('This command was removed. Reopen the list to continue.');
+					return;
+				}
 				if (!availableName(name, topics, notes.filter((n) => n !== note))) {
 					new Notice('Choose an unused command with 1–32 letters (a–z), digits or underscores.');
 					return;
@@ -94,9 +123,36 @@ export class NoteModal extends Modal {
 					new Notice('Choose a unique note and heading from the suggestions.');
 					return;
 				}
-				Object.assign(note, { name, menu, path: file.path, headings });
-				if (!notes.includes(note)) notes.push(note);
-				await this.plugin.saveSettings();
+				if (commandsBusy(this.plugin)) return;
+				const filters: TaskFilters = {};
+				if (status !== 'all') filters.done = status === 'done';
+				if (date !== 'all') filters.dated = date === 'dated';
+				if (period !== 'all') {
+					if (filters.dated === false) {
+						new Notice('Choose no cutoff for tasks without a due date.');
+						return;
+					}
+					if (period === 'custom' && (!/^\d+$/.test(count) || Number(count) > MAX_FILTER_DAYS)) {
+						new Notice('Enter a whole number of days from 0 to ' + String(MAX_FILTER_DAYS) + '.');
+						return;
+					}
+					filters.days = period === 'today' ? 0 : period === 'tomorrow' ? 1 : Number(count);
+				}
+				const previous = { ...note };
+				const added = !notes.includes(note);
+				pendingCommandWrites.add(this.plugin);
+				try {
+					Object.assign(note, { name, path: file.path, headings, filters });
+					if (added) notes.push(note);
+					await this.plugin.saveSettings();
+				} catch {
+					if (added) notes.splice(notes.indexOf(note), 1);
+					Object.assign(note, previous);
+					new Notice('Could not save the note command. Please retry.');
+					return;
+				} finally {
+					pendingCommandWrites.delete(this.plugin);
+				}
 				this.close();
 				this.saved();
 			});

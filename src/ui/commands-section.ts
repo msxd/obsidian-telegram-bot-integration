@@ -1,4 +1,4 @@
-import { App, normalizePath, Setting, SettingGroup, TFile, TFolder } from 'obsidian';
+import { App, Modal, Notice, normalizePath, Setting, SettingGroup, TFile, TFolder } from 'obsidian';
 import {
 	availableName,
 	hasTopicCommands,
@@ -7,38 +7,89 @@ import {
 	topicCommands,
 } from '../commands/parse';
 import type MSXDTelegramPlugin from '../main';
-import { NoteModal } from './note-modal';
-import { createNoteCommand, createTopic, TopicRef } from '../settings';
-import { replaceGroups, SettingsSection } from './section';
+import { CommandMenuModal, commandsBusy, pendingCommandWrites } from './command-menu-modal';
+import { LinkSuggest, NoteModal } from './note-modal';
+import { createNoteCommand, createTopic, NoteCommand, TopicRef } from '../settings';
+import { resolveScope } from '../tasks/scanner';
+import { replaceGroups } from './section';
 
-/** Topics: the named folders and notes bot commands can be pointed at. */
-export class CommandsSection implements SettingsSection {
-	private readonly plugin: MSXDTelegramPlugin;
+export function addCommandButtons(group: SettingGroup, plugin: MSXDTelegramPlugin): void {
+	const entries = [
+		['Commands', 'Task reports', 'Configure task commands for folders, notes or sections.'],
+		['Note Commands', 'Note sharing', 'Choose which notes or sections to send and filter their tasks.'],
+		['Manage commands', 'Telegram menu', 'Choose visible commands and edit their menu descriptions.'],
+	] as const;
+	for (const [label, name, description] of entries) {
+		group.addSetting(row => {
+			row.setName(name).setDesc(description).addButton(button => button.setButtonText(label).onClick(() => {
+				if (commandsBusy(plugin)) return;
+				if (label === 'Manage commands') new CommandMenuModal(plugin).open();
+				else new CommandListModal(plugin, label).open();
+			}));
+		});
+	}
+}
+
+class CommandListModal extends Modal {
 	private parentEl: HTMLElement | null = null;
+	private removing = false;
 	private groupEls: Element[] = [];
+	private suggestions: LinkSuggest[] = [];
+	private saving = false;
+	private changed = false;
 
-	constructor(plugin: MSXDTelegramPlugin) {
-		this.plugin = plugin;
+	constructor(private readonly plugin: MSXDTelegramPlugin, private readonly label: 'Commands' | 'Note Commands') {
+		super(plugin.app);
 	}
 
-	render(containerEl: HTMLElement): void {
-		this.parentEl = containerEl;
-		this.groupEls = [];
+	onOpen(): void {
+		this.setTitle(this.label);
+		this.parentEl = this.contentEl;
+		this.contentEl.addClass('msxd-command-list');
 		this.renderSection();
 	}
 
-	dispose(): void {
+	onClose(): void {
+		this.closeSuggestions();
 		this.parentEl = null;
 		this.groupEls = [];
+		this.contentEl.empty();
+	}
+
+	private closeSuggestions(): void {
+		for (const suggest of this.suggestions) suggest.close();
+		this.suggestions = [];
+	}
+
+	// Coalesce edits that arrive while a topic setting is being persisted.
+	private async saveTopic(): Promise<void> {
+		this.changed = true;
+		if (this.saving) return;
+		this.saving = true;
+		pendingCommandWrites.add(this.plugin);
+		try {
+			while (this.changed) {
+				this.changed = false;
+				try {
+					await this.plugin.saveSettings();
+				} catch {
+					if (!this.changed) new Notice('Could not save topic changes. Edit the topic to retry.');
+				}
+			}
+		} finally {
+			this.saving = false;
+			pendingCommandWrites.delete(this.plugin);
+		}
 	}
 
 	private renderSection(): void {
 		const parent = this.parentEl;
 		if (!parent) return;
+		this.closeSuggestions();
 		this.groupEls = replaceGroups(parent, this.groupEls, (containerEl) => {
-			this.renderTopics(containerEl);
+			if (this.label === 'Commands') return this.renderTopics(containerEl);
 			const { notes } = this.plugin.settings.commands;
-			const group = new SettingGroup(containerEl).setHeading('Note commands');
+			const group = new SettingGroup(containerEl);
 			const refresh = () => this.renderSection();
 			group.addSetting((row) => {
 				row.setName('Share a note or section').setDesc('Update the bot menu after changing commands.')
@@ -52,19 +103,20 @@ export class CommandsSection implements SettingsSection {
 						.addButton((b) => b.setButtonText('Edit').onClick(() => {
 							new NoteModal(this.plugin, note, refresh).open();
 						}))
-						.addButton((b) => b.setButtonText('Remove').onClick(async () => {
-							this.plugin.settings.commands.notes = notes.filter((n) => n !== note);
-							await this.plugin.saveSettings();
-							refresh();
-						}));
+						.addButton((b) => b.setButtonText('Remove').onClick(() => this.remove(note)));
 				});
 			}
 		});
+		if (this.removing) this.lockGroups();
+	}
+
+	private lockGroups(): void {
+		for (const group of this.groupEls) group.setAttribute('inert', '');
 	}
 
 	private renderTopics(containerEl: HTMLElement): void {
 		const { topics } = this.plugin.settings.commands;
-		const group = new SettingGroup(containerEl).setHeading('Commands');
+		const group = new SettingGroup(containerEl);
 
 		group.addSetting((setting) => {
 			setting
@@ -90,13 +142,13 @@ export class CommandsSection implements SettingsSection {
 	private describeCommands(): DocumentFragment {
 		return createFragment((fragment) => {
 			fragment.createDiv({
-				text: 'A topic is a code word for one folder or one note, so a command can stay inside it. Without a topic the whole vault is searched.',
+				text: 'A topic is a code word for a folder, note or section. Choose a note and type # inside the brackets for headings. Without a topic the whole vault is searched.',
 			});
 			fragment.createDiv({
 				text: 'From an allowed chat: /tasks for what is due today, /tasks 3 for the next three days, /tasks 3 code for a topic, and /topics for the list of codes. The ready-made /tasks2, /tasks5 and /tasks7 cover today plus that many days.',
 			});
 			fragment.createDiv({
-				text: 'A topic with commands switched on answers to its own code the same way, so /work2 is /tasks 3 work. Register them with Telegram from the Command hints button above.',
+				text: 'A topic with commands switched on answers to its own code the same way, so /work2 is /tasks 3 work. Choose which ones to show in the command menu above.',
 			});
 			if (!this.plugin.settings.intake.enabled) {
 				fragment.createDiv({
@@ -120,29 +172,33 @@ export class CommandsSection implements SettingsSection {
 			text.setPlaceholder('Code')
 				.setValue(topic.code)
 				.onChange((value) => {
+					if (!this.saving && commandsBusy(this.plugin)) return;
 					topic.code = value.trim();
 					setting.setName(nameOf(topic));
 					setting.setDesc(this.describeTopic(topic));
-					void this.plugin.saveSettings();
+					void this.saveTopic();
 				});
 		});
 		setting.addText((text) => {
-			text.setPlaceholder('Folder, or Folder/Note.md')
-				.setValue(topic.path)
-				.onChange((value) => {
-					topic.path = value.trim();
-					setting.setDesc(this.describeTopic(topic));
-					void this.plugin.saveSettings();
-				});
+			const updatePath = (value: string) => {
+				const path = value.trim();
+				if (path === topic.path || (!this.saving && commandsBusy(this.plugin))) return;
+				topic.path = path;
+				setting.setDesc(this.describeTopic(topic));
+				void this.saveTopic();
+			};
+			text.setPlaceholder('Folder or [[note#heading]]').setValue(topic.path).onChange(updatePath);
+			this.suggestions.push(new LinkSuggest(this.plugin.app, text.inputEl, updatePath));
 		});
 		setting.addToggle((toggle) => {
 			toggle
 				.setTooltip('Commands of its own')
 				.setValue(topic.commands)
 				.onChange((value) => {
+					if (!this.saving && commandsBusy(this.plugin)) return;
 					topic.commands = value;
 					setting.setDesc(this.describeTopic(topic));
-					void this.plugin.saveSettings();
+					void this.saveTopic();
 				});
 		});
 		setting.addExtraButton((button) => {
@@ -164,6 +220,8 @@ export class CommandsSection implements SettingsSection {
 				cls: target.ok ? 'msxd-status' : 'msxd-status is-error',
 				text: target.text,
 			});
+			const warning = /\d$/.test(topic.code) ? 'Warning! A trailing digit can conflict with a task period and give unexpected results. You can still save this code.' : '';
+			if (warning) fragment.createDiv({ cls: 'msxd-status is-error', text: warning });
 			if (duplicate) {
 				fragment.createDiv({
 					cls: 'msxd-status is-error',
@@ -201,16 +259,49 @@ export class CommandsSection implements SettingsSection {
 	}
 
 	private async add(): Promise<void> {
-		this.plugin.settings.commands.topics.push(createTopic());
-		await this.plugin.saveSettings();
-		this.renderSection();
+		if (commandsBusy(this.plugin)) return;
+		const { topics } = this.plugin.settings.commands;
+		const topic = createTopic();
+		this.lockGroups();
+		pendingCommandWrites.add(this.plugin);
+		try {
+			topics.push(topic);
+			await this.plugin.saveSettings();
+		} catch {
+			topics.splice(topics.indexOf(topic), 1);
+			new Notice('Could not add the topic. Please retry.');
+		} finally {
+			pendingCommandWrites.delete(this.plugin);
+			this.renderSection();
+		}
 	}
 
-	private async remove(topic: TopicRef): Promise<void> {
+	private async remove(item: TopicRef | NoteCommand): Promise<void> {
+		if (commandsBusy(this.plugin)) return;
 		const { commands } = this.plugin.settings;
-		commands.topics = commands.topics.filter((item) => item.id !== topic.id);
-		await this.plugin.saveSettings();
-		this.renderSection();
+		const isTopic = 'code' in item;
+		const list = isTopic ? commands.topics : commands.notes;
+		const index = list.findIndex(entry => entry === item);
+		if (index < 0) return;
+		this.lockGroups();
+		const removed = Object.entries(commands.menu).filter(([key]) =>
+			isTopic ? key.startsWith('topic:' + item.id + ':') : key === 'note:' + item.id);
+		this.removing = true;
+		pendingCommandWrites.add(this.plugin);
+		try {
+			for (const [key] of removed) delete commands.menu[key];
+			list.splice(index, 1);
+			await this.plugin.saveSettings();
+		} catch {
+			if (isTopic) commands.topics.splice(index, 0, item);
+			else commands.notes.splice(index, 0, item);
+			for (const [key, value] of removed) commands.menu[key] = value;
+			new Notice('Could not save the removal. The command and menu settings were restored.');
+		} finally {
+			pendingCommandWrites.delete(this.plugin);
+			this.removing = false;
+			this.renderSection();
+		}
 	}
 }
 
@@ -271,6 +362,11 @@ function describeTarget(
 	app: App,
 	path: string,
 ): { ok: boolean; text: string } {
+	if (path.startsWith('[[')) {
+		const scope = resolveScope(app, path);
+		if (scope?.kind !== 'file') return { ok: false, text: 'Choose a unique note and heading from the suggestions.' };
+		return { ok: true, text: scope.headings?.length ? 'Only this section and its subsections are searched.' : 'Only this note is searched.' };
+	}
 	if (path.length === 0) {
 		return { ok: false, text: 'Name the folder or note this topic covers.' };
 	}

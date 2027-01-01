@@ -1,3 +1,5 @@
+import type { TaskFilters } from '../settings';
+import { parseTaskLine } from '../tasks/task';
 import { escapeHtml, formatLine } from '../telegram/text';
 
 interface Row {
@@ -72,21 +74,46 @@ class Page {
 }
 
 export class NoteList {
+	constructor(private readonly filters?: TaskFilters, private readonly cutoff?: string) {}
+
+	private closedIndent: number | undefined;
+
+	private excluded(text: string, indent: number): boolean {
+		const { done, dated } = this.filters ?? {};
+		if (done === undefined && dated === undefined && this.cutoff === undefined) return false;
+		const task = parseTaskLine(text);
+		if (done === false) {
+			if (this.closedIndent !== undefined && indent > this.closedIndent) return task !== null;
+			if (text.trim()) this.closedIndent = task?.done ? indent : undefined;
+		}
+		if (!task) return false;
+		return (done !== undefined && done !== task.done)
+			|| (dated !== undefined && dated !== Boolean(task.due))
+			|| (this.cutoff !== undefined && (!task.due || task.due > this.cutoff));
+	}
+
 	private readonly rows: Row[] = [];
 	private readonly levels: number[] = [];
 	private fence = '';
 	private hasCheckbox = false;
 
 	heading(text: string): void {
+		this.closedIndent = undefined;
 		this.levels.length = 0;
 		this.rows.push({ text, depth: 0, bold: true });
 	}
 
-	line(text: string): string {
+	line(text: string): string | null {
 		const marker = /^ {0,3}(\x60{3,}|~{3,})/.exec(text)?.[1];
 		if (marker) {
 			if (!this.fence) this.fence = marker;
 			else if (marker.startsWith(this.fence) && marker === text.trim()) this.fence = '';
+		}
+		const indentation = text.match(/^[ \t]*/)?.[0].replace(/\t/g, '    ').length ?? 0;
+		if (!this.fence && this.excluded(text, indentation)) {
+			// A kept child belongs to the nearest retained ancestor, never a previous sibling.
+			while ((this.levels[this.levels.length - 1] ?? -1) >= indentation) this.levels.pop();
+			return null;
 		}
 		const item = this.fence ? null : /^([ \t]*)[-*+][ \t]+(?:\[([ xX])\](?:[ \t]+|$))?(.*)$/.exec(text);
 		if (!item) {
@@ -97,9 +124,8 @@ export class NoteList {
 			return text;
 		}
 		const [, prefix = '', mark, label = ''] = item;
-		const indent = prefix.replace(/\t/g, '    ').length;
-		while ((this.levels[this.levels.length - 1] ?? -1) > indent) this.levels.pop();
-		if (this.levels[this.levels.length - 1] !== indent) this.levels.push(indent);
+		while ((this.levels[this.levels.length - 1] ?? -1) > indentation) this.levels.pop();
+		if (this.levels[this.levels.length - 1] !== indentation) this.levels.push(indentation);
 		const checked = mark === undefined ? undefined : mark !== ' ';
 		if (checked !== undefined) this.hasCheckbox = true;
 		this.rows.push({ text: label, depth: this.levels.length, checked });

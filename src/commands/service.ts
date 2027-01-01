@@ -74,11 +74,13 @@ export class CommandService {
 
 		const scope = this.resolveTopicScope(topic);
 		if (scope === null) {
+			if (topic?.path.startsWith('[[')) return 'The topic note or section is missing or ambiguous.';
 			return `Topic <code>${escapeHtml(topic?.code ?? '')}</code> points at <code>${escapeHtml(topic?.path ?? '')}</code>, which is not a folder or a note in the vault.`;
 		}
 
 		const range = createRange(days);
 		const tasks = await collectTasks(this.plugin.app, scope, range);
+		if (tasks === null) return 'The topic section changed. Check the heading and try again.';
 		const { noteLinks } = this.plugin.settings.commands;
 		return formatTasksReply({
 			tasks,

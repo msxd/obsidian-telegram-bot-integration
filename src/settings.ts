@@ -68,19 +68,30 @@ export interface NoteLinkSettings {
 	template: string;
 }
 
+export const MAX_FILTER_DAYS = 36500;
+
+export interface TaskFilters {
+	done?: boolean;
+	dated?: boolean;
+	days?: number;
+}
+
 export interface NoteCommand {
+	filters?: TaskFilters;
 	id: string;
 	name: string;
 	path: string;
 	headings: string[];
-	menu: boolean;
 }
 
 export function createNoteCommand(): NoteCommand {
-	return { id: createId(), name: '', path: '', headings: [], menu: true };
+	return { id: createId(), name: '', path: '', headings: [] };
 }
 
+export type MenuOverrides = Record<string, { visible?: boolean; description?: string }>;
+
 export interface CommandsSettings {
+	menu: MenuOverrides;
 	notes: NoteCommand[];
 	/** Named folders and notes the commands can be limited to. */
 	topics: TopicRef[];
@@ -135,6 +146,7 @@ export const DEFAULT_SETTINGS: MsxdPluginSettings = {
 	},
 	commands: {
 		topics: [],
+		menu: {},
 		notes: [],
 		noteLinks: { enabled: false, template: '' },
 	},
@@ -332,9 +344,23 @@ function asString(value: unknown, fallback: string): string {
 /** Reads the commands section, dropping topics `data.json` cannot supply. */
 function sanitizeCommands(value: unknown): CommandsSettings {
 	const stored = (value ?? {}) as Record<string, unknown>;
+	const menu: MenuOverrides = {};
+	const notes = sanitizeNotes(stored.notes, menu, stored.menu === undefined);
+	const topics = sanitizeTopics(stored.topics);
+	if (stored.menu && typeof stored.menu === 'object') {
+		for (const [key, value] of Object.entries(stored.menu)) {
+			if (!value || typeof value !== 'object') continue;
+			const item = value as Record<string, unknown>;
+			if (!key.startsWith('builtin:') && !notes.some(n => key === 'note:' + n.id) &&
+				!topics.some(t => key.startsWith('topic:' + t.id + ':'))) continue;
+			menu[key] = {
+				...(item.visible === false ? { visible: false } : {}),
+				...(typeof item.description === 'string' ? { description: item.description } : {}),
+			};
+		}
+	}
 	return {
-		notes: sanitizeNotes(stored.notes),
-		topics: sanitizeTopics(stored.topics),
+		menu, notes, topics,
 		noteLinks: sanitizeNoteLinks(stored.noteLinks),
 	};
 }
@@ -347,20 +373,32 @@ function sanitizeNoteLinks(value: unknown): NoteLinkSettings {
 	};
 }
 
-function sanitizeNotes(value: unknown): NoteCommand[] {
+function sanitizeTaskFilters(raw?: TaskFilters): TaskFilters {
+	const result: TaskFilters = {};
+	if (typeof raw?.done === 'boolean') result.done = raw.done;
+	if (typeof raw?.dated === 'boolean') result.dated = raw.dated;
+	const days = raw?.days;
+	if (typeof days === 'number' && Number.isInteger(days) && days >= 0 && days <= MAX_FILTER_DAYS) result.days = days;
+	return result;
+}
+
+function sanitizeNotes(value: unknown, menu: MenuOverrides, migrate: boolean): NoteCommand[] {
 	if (!Array.isArray(value)) return [];
 	const notes: NoteCommand[] = [];
 	for (const item of value) {
 		if (!item || typeof item !== 'object') continue;
-		const note = item as Partial<NoteCommand>;
+		const note = item as Partial<NoteCommand> & { menu?: boolean };
 		if (!Array.isArray(note.headings) ||
 			!note.headings.every((part) => typeof part === 'string' && part.trim())) continue;
+		let id = asString(note.id, '') || createId();
+		if (notes.some(n => n.id === id)) id = createId();
+		if (migrate && note.menu !== true) menu['note:' + id] = { visible: false };
 		notes.push({
-			id: asString(note.id, '') || createId(),
+			id,
 			name: asString(note.name, '').trim().toLowerCase(),
 			path: asString(note.path, ''),
 			headings: [...note.headings],
-			menu: note.menu === true,
+			filters: sanitizeTaskFilters(note.filters),
 		});
 	}
 	return notes;

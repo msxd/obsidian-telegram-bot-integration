@@ -6,28 +6,20 @@ import {
 	SettingGroup,
 	TextComponent,
 } from 'obsidian';
-import { buildCommandHints, MAX_COMMANDS } from '../commands/hints';
 import type MSXDTelegramPlugin from '../main';
 import {
 	getMe,
 	isWellFormedToken,
 	redactToken,
-	setMyCommands,
 	TelegramApiError,
 } from '../telegram/api';
+import { addCommandButtons } from './commands-section';
 import { SettingsSection } from './section';
 
 type TokenStatus =
 	| { kind: 'unknown' }
 	| { kind: 'checking' }
 	| { kind: 'ok'; username: string; fresh: boolean }
-	| { kind: 'error'; message: string };
-
-/** Whether the command menu in Telegram has been refreshed this session. */
-type HintsStatus =
-	| { kind: 'unknown' }
-	| { kind: 'sending' }
-	| { kind: 'ok'; count: number }
 	| { kind: 'error'; message: string };
 
 const TOKEN_PLACEHOLDER = '123456789:AAF-abc...';
@@ -37,9 +29,6 @@ export class TokenSection implements SettingsSection {
 	private status: TokenStatus = { kind: 'unknown' };
 	private statusEl: HTMLElement | null = null;
 	private tokenInput: TextComponent | null = null;
-	private hintsStatus: HintsStatus = { kind: 'unknown' };
-	private hintsStatusEl: HTMLElement | null = null;
-
 	constructor(plugin: MSXDTelegramPlugin) {
 		this.plugin = plugin;
 	}
@@ -51,22 +40,17 @@ export class TokenSection implements SettingsSection {
 				? { kind: 'ok', username: botUsername, fresh: false }
 				: { kind: 'unknown' };
 
-		this.hintsStatus = { kind: 'unknown' };
-
-		new SettingGroup(containerEl)
+		const telegram = new SettingGroup(containerEl)
 			.setHeading('Telegram')
 			.addSetting((setting) => {
 				this.buildTokenSetting(setting);
-			})
-			.addSetting((setting) => {
-				this.buildHintsSetting(setting);
 			});
+		addCommandButtons(telegram, this.plugin);
 	}
 
 	dispose(): void {
 		this.statusEl = null;
 		this.tokenInput = null;
-		this.hintsStatusEl = null;
 	}
 
 	private buildTokenSetting(setting: Setting): void {
@@ -100,32 +84,6 @@ export class TokenSection implements SettingsSection {
 				.onClick(async () => {
 					await this.checkToken(button);
 				});
-		});
-	}
-
-	private buildHintsSetting(setting: Setting): void {
-		setting
-			.setName('Command hints')
-			.setDesc(this.buildHintsDescription())
-			.addButton((button) => {
-				button
-					.setButtonText('Update commands')
-					.onClick(async () => {
-						await this.updateHints(button);
-					});
-			});
-	}
-
-	private buildHintsDescription(): DocumentFragment {
-		return createFragment((fragment) => {
-			fragment.createDiv({
-				text: 'Registers the bot\u2019s commands with Telegram, so the chat suggests them while typing: /tasks and /topics, the ready-made ranges, and one set per topic. Send the list again whenever the commands or the topics change.',
-			});
-			fragment.createDiv({
-				text: 'The menu is public: anyone who finds the bot sees it, and only allowed chats get an answer.',
-			});
-			this.hintsStatusEl = fragment.createDiv({ cls: 'msxd-status' });
-			this.renderHintsStatus();
 		});
 	}
 
@@ -189,38 +147,6 @@ export class TokenSection implements SettingsSection {
 		}
 	}
 
-	private async updateHints(button: ButtonComponent): Promise<void> {
-		const problem = this.tokenProblem();
-		if (problem !== null) {
-			this.setHintsStatus({ kind: 'error', message: problem });
-			return;
-		}
-
-		const hints = buildCommandHints(this.plugin.settings.commands.topics, this.plugin.settings.commands.notes);
-		if (hints.length > MAX_COMMANDS) {
-			this.setHintsStatus({
-				kind: 'error',
-				message: `Telegram takes at most ${String(MAX_COMMANDS)} commands, and there are ${String(hints.length)}. Turn commands off for some topics or hide note commands.`,
-			});
-			return;
-		}
-
-		const token = this.plugin.settings.telegram.botToken;
-		button.setDisabled(true);
-		this.setHintsStatus({ kind: 'sending' });
-		try {
-			await setMyCommands(token, hints);
-			this.setHintsStatus({ kind: 'ok', count: hints.length });
-			new Notice(`Telegram now suggests ${String(hints.length)} commands`);
-		} catch (error) {
-			const message = describeFailure(error, token, 'update the commands');
-			this.setHintsStatus({ kind: 'error', message });
-			new Notice(message);
-		} finally {
-			button.setDisabled(false);
-		}
-	}
-
 	private toggleTokenVisibility(button: ExtraButtonComponent): void {
 		const input = this.tokenInput?.inputEl;
 		if (!input) return;
@@ -243,19 +169,6 @@ export class TokenSection implements SettingsSection {
 		el.toggleClass('is-ok', this.status.kind === 'ok');
 		el.toggleClass('is-error', this.status.kind === 'error');
 	}
-
-	private setHintsStatus(status: HintsStatus): void {
-		this.hintsStatus = status;
-		this.renderHintsStatus();
-	}
-
-	private renderHintsStatus(): void {
-		const el = this.hintsStatusEl;
-		if (!el) return;
-		el.setText(describeHintsStatus(this.hintsStatus));
-		el.toggleClass('is-ok', this.hintsStatus.kind === 'ok');
-		el.toggleClass('is-error', this.hintsStatus.kind === 'error');
-	}
 }
 
 function describeFailure(
@@ -266,19 +179,6 @@ function describeFailure(
 	return error instanceof TelegramApiError
 		? error.message
 		: redactToken(`Could not ${action}: ${String(error)}`, token);
-}
-
-function describeHintsStatus(status: HintsStatus): string {
-	switch (status.kind) {
-		case 'unknown':
-			return 'Not sent in this session.';
-		case 'sending':
-			return 'Sending…';
-		case 'ok':
-			return `Telegram has the current list of ${String(status.count)} commands.`;
-		case 'error':
-			return status.message;
-	}
 }
 
 function describeStatus(status: TokenStatus): string {

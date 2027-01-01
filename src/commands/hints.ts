@@ -1,89 +1,81 @@
-import type { NoteCommand, TopicRef } from '../settings';
+import type { CommandsSettings, MenuOverrides } from '../settings';
 import type { TelegramCommand } from '../telegram/api';
-import { availableName, ALIAS_DAYS_AHEAD, topicCommands } from './parse';
+import { availableName, ALIAS_DAYS_AHEAD, isCommandName, topicCommands } from './parse';
 
-/** A menu entry, plus whether the name is a command's own or one of its ranges. */
-interface Entry extends TelegramCommand {
-	wholeName: boolean;
+export const MAX_COMMANDS = 100;
+export const GROUPS = ['Standard commands', 'Topic commands', 'Note commands'] as const;
+
+export interface MenuRow extends TelegramCommand {
+	key: string;
+	group: typeof GROUPS[number];
+	original: string;
+	visible: boolean;
 }
 
-/** Telegram refuses a longer menu. */
-export const MAX_COMMANDS = 100;
-
-/**
- * The menu Telegram offers in the chat: the plugin's own commands, then one set
- * per topic that carries commands.
- *
- * Built from the same numbers the parser reads, so the menu cannot promise a
- * range the bot would not answer.
- */
-export function buildCommandHints(
-	topics: readonly TopicRef[],
-	notes: readonly NoteCommand[] = [],
-): TelegramCommand[] {
-	const entries: Entry[] = [
-		{
-			command: 'tasks',
-			description: 'Tasks due today, or /tasks 3 for the next three days',
-			wholeName: true,
-		},
-	];
-
-	for (const ahead of ALIAS_DAYS_AHEAD) {
-		entries.push({
-			command: `tasks${String(ahead)}`,
-			description: describeRange(ahead, ''),
-			wholeName: false,
-		});
+/** Resolve name collisions before filtering visibility, just like the parser. */
+export function menuRows({ topics, notes, menu }: CommandsSettings): MenuRow[] {
+	const rows: MenuRow[] = [];
+	const names = new Set<string>();
+	function add(group: MenuRow['group'], key: string, command: string, original: string): void {
+		if (names.has(command)) return;
+		names.add(command);
+		const saved = menu[key];
+		rows.push({ group, key, command, original, description: saved?.description ?? original,
+			visible: isCommandName(command) && saved?.visible !== false });
 	}
-	entries.push({
-		command: 'topics',
-		description: 'List the topic codes /tasks understands',
-		wholeName: true,
-	});
-
+	add(GROUPS[0], 'builtin:tasks', 'tasks', 'Tasks due today, or /tasks 3 for the next three days');
+	for (const ahead of ALIAS_DAYS_AHEAD) {
+		const name = 'tasks' + String(ahead);
+		add(GROUPS[0], 'builtin:' + name, name, describeRange(ahead, ''));
+	}
+	add(GROUPS[0], 'builtin:topics', 'topics', 'List the topic codes /tasks understands');
+	const wholeNames = new Set(topics.flatMap(topic => topicCommands(topic).slice(0, 1).map(c => c.name)));
 	for (const topic of topics) {
 		for (const { name, ahead } of topicCommands(topic)) {
-			entries.push({
-				command: name,
-				description: describeRange(ahead, topic.code),
-				wholeName: ahead === null,
-			});
+			if (ahead !== null && wholeNames.has(name)) continue;
+			add(GROUPS[1], 'topic:' + topic.id + ':' + String(ahead ?? 'base'), name, describeRange(ahead, topic.code));
 		}
 	}
 	for (const note of notes) {
-		if (note.menu && availableName(note.name, topics, notes.filter((n) => n !== note))) {
-			entries.push({ command: note.name, description: 'Show saved note or section', wholeName: true });
+		if (availableName(note.name, topics, notes.filter(n => n !== note))) {
+			add(GROUPS[2], 'note:' + note.id, note.name, 'Show saved note or section');
 		}
 	}
-	return dedupe(entries);
+	return rows;
 }
 
-/**
- * Drops the entries Telegram would refuse as duplicates, leaving the one that
- * will actually answer.
- *
- * Two topics can lay claim to one name: a topic called `work2` owns `/work2`,
- * and so does the two-day alias of a topic called `work`. The parser reads a
- * whole name before it reads a suffix, so the menu has to say the same.
- */
-function dedupe(entries: readonly Entry[]): TelegramCommand[] {
-	const whole = new Set(
-		entries.filter((entry) => entry.wholeName).map((entry) => entry.command),
-	);
-	const seen = new Set<string>();
-	const hints: TelegramCommand[] = [];
-
-	for (const entry of entries) {
-		if (!entry.wholeName && whole.has(entry.command)) continue;
-		if (seen.has(entry.command)) continue;
-		seen.add(entry.command);
-		hints.push({
-			command: entry.command,
-			description: entry.description,
-		});
+export function overrides(rows: MenuRow[], previous: MenuOverrides): MenuOverrides {
+	// Temporarily disabled topics and shadowed aliases keep their preferences.
+	const result = { ...previous };
+	for (const row of rows) {
+		const description = row.description.trim();
+		delete result[row.key];
+		const hidden = isCommandName(row.command) ? !row.visible : previous[row.key]?.visible === false;
+		if (hidden || description !== row.original) {
+			result[row.key] = {
+				...(hidden ? { visible: false } : {}),
+				...(description !== row.original ? { description } : {}),
+			};
+		}
 	}
-	return hints;
+	return result;
+}
+
+export function buildCommandHints(rows: MenuRow[]): TelegramCommand[] {
+	return rows.filter(row => row.visible).map(({ command, description }) =>
+		({ command, description: description.trim() }));
+}
+
+export function menuProblem(rows: MenuRow[]): string {
+	if (buildCommandHints(rows).length > MAX_COMMANDS) return 'Select at most 100 commands.';
+	for (const row of rows) {
+		if (row.visible && !isCommandName(row.command)) return 'Invalid command name: /' + row.command;
+		const length = Array.from(row.description.trim()).length;
+		if (!length || length > 256 || /[\r\n]/.test(row.description)) {
+			return 'Enter a description of 1–256 characters on one line for /' + row.command + '.';
+		}
+	}
+	return '';
 }
 
 function describeRange(ahead: number | null, topicCode: string): string {

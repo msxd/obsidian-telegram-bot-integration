@@ -176,7 +176,10 @@ export async function setMyCommands(
 	token: string,
 	commands: readonly TelegramCommand[],
 ): Promise<void> {
-	await call(token, 'setMyCommands', { commands });
+	const result = commands.length
+		? await call(token, 'setMyCommands', { commands })
+		: await call(token, 'deleteMyCommands');
+	if (result !== true) throw new TelegramApiError('Telegram did not confirm the menu update.');
 }
 
 /**

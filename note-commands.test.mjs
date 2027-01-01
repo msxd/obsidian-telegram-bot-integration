@@ -3,7 +3,7 @@ import { buildSync } from 'esbuild';
 
 const bundle = buildSync({
 	stdin: {
-		contents: "export * from './src/intake/service'; export * from './src/telegram/api'; export * from './src/commands/parse'; export * from './src/commands/hints'; export * from './src/settings'; export * from './src/ui/note-modal';",
+		contents: "export * from './src/intake/service'; export * from './src/telegram/api'; export * from './src/commands/parse'; export * from './src/commands/hints'; export * from './src/settings'; export * from './src/ui/token-section'; export * from './src/ui/commands-section'; export * from './src/ui/note-modal'; export * from './src/ui/command-menu-modal';",
 		resolveDir: process.cwd(),
 	},
 	bundle: true, write: false, external: ['obsidian'], format: 'cjs', platform: 'node',
@@ -13,6 +13,7 @@ let richFailure, failAt=1;
 const notices = [];
 const api = {
 	normalizePath:s=>s,
+	moment:()=>({days:0,startOf(){return this;},add(n){this.days+=n;return this;},format(){return new Date(Date.UTC(2027,0,1+this.days)).toISOString().slice(0,10);},diff(){return 0;}}),
 	Modal: class {},
 	AbstractInputSuggest: class {},
 	Notice: class {constructor(text){notices.push(text);}},
@@ -132,8 +133,13 @@ richFailure = undefined;
 source = 'plain note';
 settings.commands.noteLinks = {enabled:true,template:'https://example.org/{notePath}?x=1&y=2'};
 assert.match(await send(),/Home%2FLists.md\?x=1&amp;y=2/);
-assert.ok(buildCommandHints([], [note]).some(h=>h.command === note.name));
-assert.ok(!buildCommandHints([], [{...note, menu:false}]).some(h=>h.command === note.name));
+const { menuRows, overrides, menuProblem, CommandMenuModal } = mod.exports;
+assert.ok(buildCommandHints(menuRows(settings.commands)).some(h=>h.command === note.name));
+const hiddenNote = mergeSettings({commands:{notes:[{...note,menu:false}]}}).commands;
+assert.ok(!buildCommandHints(menuRows(hiddenNote)).some(h=>h.command === note.name));
+settings.commands.menu = hiddenNote.menu;
+assert.match(await send(), /plain note/);
+settings.commands.menu = {};
 for(const n of ['tasks','tasks44','topics','work','work37']) assert.equal(availableName(n,[{code:'work',commands:true}],[]),false);
 for(const t of ['/shoppinglist@other','/shoppinglist\nnote','/unknown']) assert.equal(parseCommand(t,'mybot',[],[note]),null);
 assert.equal(parseCommand('/tasks2','',[],[note]).command.days,3);
@@ -143,7 +149,14 @@ console.log('Offline intake and command checks passed');
 // Drive the actual settings modal with minimal Obsidian controls.
 const controls = {};
 api.Setting = class {
-	setName() { return this; }
+	settingEl={};
+	setName(name) { this.label=name; return this; }
+	addDropdown(init){
+		const field={addOptions(){return this;},setValue(v){this.value=v;return this;},onChange(fn){this.change=fn;return this;}};
+		controls[this.label]=field;
+		init(field);
+		return this;
+	}
 	setDesc() { return this; }
 	addText(init) {
 		const field = {
@@ -152,6 +165,7 @@ api.Setting = class {
 			setPlaceholder(value) { controls[value] = this; return this; },
 			onChange(fn) { this.change = fn; return this; },
 		};
+		controls[this.label]=field;
 		init(field);
 		return this;
 	}
@@ -168,7 +182,8 @@ app.vault.getMarkdownFiles = () => [file, {...file, path:'Other/Lists.md'}];
 headings = [heading('Home',1,0),heading('Shopping',2,1),heading('Other',2,2)];
 const modal = new mod.exports.NoteModal({app,settings,saveSettings:async()=>{}},mod.exports.createNoteCommand(),()=>{});
 modal.app = app;
-modal.contentEl = {addClass() {}};
+const warningBox = {setText(text){this.text=text;}};
+modal.contentEl = {addClass() {},createDiv(){return warningBox;}};
 modal.setTitle = modal.close = () => {};
 modal.onOpen();
 const suggest = modal.suggest;
@@ -178,13 +193,269 @@ assert.deepEqual(suggest.getSuggestions('lis'),['[[Home/Lists]]','[[Other/Lists]
 assert.deepEqual(suggest.getSuggestions('[[Lists#]]'),[]);
 assert.deepEqual(suggest.getSuggestions('[[Home/Lists#sho]]'),['[[Home/Lists#Home#Shopping]]']);
 assert.deepEqual(suggest.getSuggestions('[[Home/Lists#Home#sho]]'),['[[Home/Lists#Home#Shopping]]']);
-controls['/shoppinglist'].change('/groceries');
+controls['/shoppinglist'].change('/groceries2');
+assert.equal(warningBox.text,undefined);
+settings.commands.topics=[{code:'work',commands:true,id:'w',path:''}];
+controls['/shoppinglist'].change('/work2');
+await controls.save();
+assert.match(notices.at(-1),/unused command/);
+settings.commands.topics=[];
+controls['/shoppinglist'].change('/groceries2');
 suggest.selectSuggestion('[[Home/Lists#Home#Shopping]]');
+assert.equal(controls['Task status'].value,'all');
+controls['Task status'].change('open');
+controls['Due date'].change('undated');
+controls['Due through'].change('custom');
+await controls.save();
+assert.match(notices.at(-1),/no cutoff/);
+controls['Due date'].change('dated');
+controls['Days from today'].change('-1');
+await controls.save();
+assert.match(notices.at(-1),/whole number/);
+controls['Days from today'].change('2');
 await controls.save();
 assert.deepEqual(settings.commands.notes.at(-1).headings,['Home','Shopping']);
-assert.equal(settings.commands.notes.at(-1).name,'groceries');
+assert.equal(settings.commands.notes.at(-1).name,'groceries2');
 assert.equal(settings.commands.notes.at(-1).path,file.path);
 console.log('Note suggestions and settings checks passed');
+{
+	const saved=mergeSettings(settings).commands.notes.at(-1);
+	assert.deepEqual(saved.filters,{done:false,dated:true,days:2});
+	assert.deepEqual(mergeSettings({commands:{notes:[note]}}).commands.notes[0].filters,{});
+	const prior=source, outline=headings;
+	source=['# Home','## Shopping','Ordinary <text>','- [ ] Root 📅 2026-12-31',
+		'  - [ ] Earlier 📅 2027-01-01','  - [x] Hidden 📅 2027-01-01',
+		'    - [ ] Child 📅 2027-01-02','      - [ ] Leaf 📅 2027-01-03',
+		'- [ ] TooLate 📅 2027-01-04','- [ ] Undated ⏳ 2027-01-01',
+		'~~~','- [x] Literal','~~~','End text','## Other','Private'].join('\n');
+	headings=[heading('Home',1,0),heading('Shopping',2,1),heading('Other',2,14)];
+	const filtered=settings.commands.notes.at(-1);
+	const result=await send('/groceries2');
+	for(const part of ['Shopping','Ordinary &lt;text&gt;','Root','Earlier','Literal','End text']) assert.ok(result.includes(part),result);
+	assert.doesNotMatch(result,/Hidden|Child|Leaf|TooLate|Undated|Private/);
+	richFailure={status:400,text:'{"ok":false,"description":"Bad Request: message is too long"}'};
+	await send('/groceries2');
+	assert.ok(sends.length>1);
+	const plain=sends.slice(1).map(m=>m.text).join('');
+	assert.match(plain,/Earlier/);
+	assert.doesNotMatch(plain,/Hidden|Child|Leaf|Undated|TooLate/);
+	richFailure=undefined;
+	filtered.filters={days:0};
+	const today=await send('/groceries2');
+	assert.match(today,/Root/);
+	assert.match(today,/Earlier/);
+	assert.doesNotMatch(today,/Child|Leaf|Undated/);
+	filtered.filters={days:1};
+	const tomorrow=await send('/groceries2');
+	assert.match(tomorrow,/Child/);
+	assert.doesNotMatch(tomorrow,/Leaf/);
+	filtered.filters={done:true,dated:true};
+	assert.match(await send('/groceries2'),/checked>Hidden/);
+	filtered.filters={dated:false};
+	const undated=await send('/groceries2');
+	assert.match(undated,/Undated/);
+	assert.doesNotMatch(undated,/Child|Hidden/);
+	filtered.headings=[];
+	filtered.filters={done:false};
+	source=['Intro','- [ ] Main','  - [X] Closed','    Explanation','','    - [ ] Child',
+		'      - [ ] Leaf','  - [ ] Sibling','    - [ ] KeepNested','- [-] Cancelled',
+		'\t- [ ] CancelChild','1. [x] Numbered','   - [ ] NumberChild','- [ ] Plain','End text'].join('\n');
+	headings=[];
+	for(const fallback of [false,true]){
+		richFailure=fallback?{status:400,text:'{"ok":false,"description":"Bad Request: message is too long"}'}:undefined;
+		const reply=await send('/groceries2');
+		const output=fallback?sends.slice(1).map(m=>m.text).join(''):reply;
+		assert.doesNotMatch(output,/Closed|Child|Leaf|Cancelled|Numbered/);
+		assert.match(output,/Intro.*Main.*Explanation.*Sibling.*KeepNested.*Plain.*End text/s);
+		if(!fallback) assert.match(output,/Sibling<ul><li><input type="checkbox">KeepNested/);
+		filtered.filters={};
+		const full=await send('/groceries2');
+		assert.match(fallback?sends.slice(1).map(m=>m.text).join(''):full,/Closed.*Child.*Leaf.*Sibling.*CancelChild.*NumberChild/s);
+		filtered.filters={done:false};
+	}
+	richFailure=undefined;
+	filtered.filters={done:false,dated:true};
+	source='- [ ] Undated\n  - [ ] Dated 📅 2027-01-01';
+	const datedChild=await send('/groceries2');
+	assert.match(datedChild,/Dated/);
+	assert.doesNotMatch(datedChild,/Undated/);
+	filtered.filters={done:false};
+	source=Array.from({length:600},(_,i)=>'- [x] Skip'+i+'\n  - [ ] SkipChild'+i+'\n- [ ] Keep'+i).join('\n');
+	headings=[];
+	const long=await send('/groceries2');
+	assert.ok(sends.length>1);
+	assert.doesNotMatch(long,/Skip/);
+	assert.deepEqual([...long.matchAll(/Keep(\d+)/g)].map(m=>Number(m[1])),Array.from({length:600},(_,i)=>i));
+	validatePages();
+	source=prior;
+	headings=outline;
+	console.log('Note filters, cutoff boundaries, hidden parents, code, migration and paging passed');
+}
+
+
+{
+	const buttons=[];
+	const groups=[];
+	const rows=[];
+	const fragments=[];
+	globalThis.createDiv=()=>({children:[]});
+	globalThis.createFragment=fn=>fn({createDiv:o=>{if(o.text) fragments.push(o.text);return {setText(){},toggleClass(){}};}});
+	api.SettingGroup=class {
+		constructor(parent){
+			const group={detach(){},setAttribute(key){this[key]=true;}};
+			parent.children.push(group);
+			groups.push(group);
+		}
+		setHeading(){return this;}
+		addSetting(init){
+			const row=new class extends api.Setting {
+				setDesc(d){this.desc=d;return this;}
+				settingEl={addClass(){}};
+				addButton(fn){
+					fn({setButtonText(t){this.text=t;return this;},setCta(){return this;},
+						onClick(action){actions[this.text]=action;if(this.text==='Remove') buttons.push(action);}});
+					return this;
+				}
+				addToggle(){}
+				addExtraButton(){}
+			};
+			init(row);
+			rows.push(row);
+			return this;
+		}
+	};
+	const actions={};
+	let opened;
+	api.Modal.prototype.open=function(){
+		opened=this;
+		this.setTitle=t=>{this.title=t;};
+		this.contentEl={addClass(){},insertBefore(){},empty(){}};
+		this.onOpen();
+	};
+	api.AbstractInputSuggest.prototype.close=function(){};
+	const state=mergeSettings({commands:{
+		notes:[{...note,menu:false},{...note,id:'b',name:'other',menu:false}],
+		topics:[{id:'t',code:'work',path:''}],
+	}});
+	const {commands}=state;
+	let resolve, reject, calls=0;
+	const owner={settings:state,app,saveSettings(){
+		calls++;
+		return new Promise((ok,fail)=>{resolve=ok;reject=fail;});
+	}};
+	const section=new mod.exports.TokenSection(owner);
+	section.render({children:[]});
+	assert.equal(groups.length,1);
+	assert.deepEqual(rows.map(r=>r.label),['Bot token','Task reports','Note sharing','Telegram menu']);
+	assert.ok(rows.slice(1).every(r=>r.desc.length>0));
+	assert.deepEqual(Object.keys(actions),['Check token','Commands','Note Commands','Manage commands']);
+	actions['Note Commands']();
+	assert.equal(opened.title,'Note Commands');
+	groups.shift();
+	const [first,second]=buttons;
+	const pending=first();
+	assert.ok(groups.every(g=>g.inert));
+	await second();
+	assert.equal(calls,1);
+	assert.deepEqual(commands.notes.map(n=>n.id),['b']);
+	assert.deepEqual(commands.menu,{'note:b':{visible:false}});
+	resolve();
+	await pending;
+	assert.ok(!groups.at(-1).inert);
+	const stale=renderTestMenu(owner);
+	const manage=actions['Manage commands'];
+	const failed=buttons.at(-1)();
+	manage();
+	const direct=new CommandMenuModal(owner);
+	let closed=false;
+	direct.close=()=>{closed=true;};
+	direct.onOpen();
+	assert.equal(closed,true);
+	await stale.click('Save');
+	await stale.click('Apply to Telegram');
+	assert.equal(calls,2);
+	reject(new Error('disk'));
+	await failed;
+	assert.deepEqual(commands.notes.map(n=>n.id),['b']);
+	assert.deepEqual(commands.menu,{'note:b':{visible:false}});
+	assert.ok(!groups.at(-1).inert);
+	const restored=renderTestMenu(owner);
+	const hidden=restored.boxes.at(-1);
+	assert.equal(hidden.checked,false);
+	hidden.checked=true;
+	hidden.onchange();
+	const saving=restored.click('Save');
+	await second();
+	assert.equal(calls,3);
+	reject(new Error('disk again'));
+	await saving;
+	assert.deepEqual(commands.notes.map(n=>n.id),['b']);
+	assert.deepEqual(commands.menu,{'note:b':{visible:false}});
+	assert.equal(renderTestMenu(owner).boxes.at(-1).checked,false);
+	console.log('Removal and menu save double failure passed');
+	const retry=second();
+	resolve();
+	await retry;
+	assert.deepEqual(commands.notes,[]);
+	assert.deepEqual(commands.menu,{});
+	actions.Commands();
+	assert.equal(opened.title,'Commands');
+	const target=controls['Folder or [[note#heading]]'];
+	const picker=opened.suggestions[0];
+	assert.deepEqual(picker.getSuggestions('lis'),['[[Home/Lists]]','[[Other/Lists]]']);
+	const choices=picker.getSuggestions('[[Home/Lists#Home#sho]]');
+	assert.deepEqual(choices,['[[Home/Lists#Home#Shopping]]']);
+	picker.setValue=value=>{target.inputEl.value=value;};
+	picker.selectSuggestion(choices[0]);
+	assert.equal(commands.topics[0].path,choices[0]);
+	resolve();
+	await Promise.resolve();
+	const oldSource=source, oldHeads=headings, oldCache=app.metadataCache.getFileCache;
+	api.TFile=class {};
+	api.TFolder=class {};
+	const taskFile=Object.assign(new api.TFile(),file);
+	app.vault.getAbstractFileByPath=p=>p===file.path?taskFile:null;
+	app.vault.cachedRead=async()=>source;
+	app.metadataCache.getFileCache=()=>({headings,listItems:[{task:' '}]});
+	settings.commands.topics=mergeSettings(state).commands.topics;
+	source=['# Home','- [ ] Outside 📅 2027-01-01','## Shopping','- [ ] Milk 📅 2027-01-01',
+		'### Fruit','- [ ] Apple 📅 2027-01-01','- [x] Done 📅 2027-01-01','- [ ] Later 📅 2027-02-01',
+		'## Other','- [ ] Private 📅 2027-01-01'].join('\n');
+	headings=[heading('Home',1,0),heading('Shopping',2,2),heading('Fruit',3,4),heading('Other',2,8)];
+	for(const command of ['/work','/work2','/tasks 3 work']){
+		const reply=await send(command);
+		assert.match(reply,/Milk/);
+		assert.match(reply,/Apple/);
+		assert.doesNotMatch(reply,/Outside|Private|Done|Later/);
+	}
+	assert.equal(await send('/work',2),'');
+	headings.pop();
+	assert.match(await send('/work'),/section changed/);
+	headings.push(heading('Shopping',2,8));
+	assert.match(await send('/work'),/ambiguous/);
+	settings.commands.topics[0].path=file.path;
+	assert.match(await send('/work'),/Outside/);
+	settings.commands.topics[0].path='[[Home/Lists]]';
+	assert.match(await send('/work'),/Private/);
+	settings.commands.topics[0].path='Home';
+	api.Vault={recurseChildren:(_,visit)=>visit(taskFile)};
+	app.vault.getAbstractFileByPath=p=>p==='Home'?new api.TFolder():taskFile;
+	assert.match(await send('/work'),/Outside/);
+	settings.commands.topics=[];
+	console.log('Topic picker, nested scope, dates, permissions, stale outline, file and folder passed');
+	source=oldSource;
+	headings=oldHeads;
+	app.metadataCache.getFileCache=oldCache;
+	delete app.vault.getAbstractFileByPath;
+	delete app.vault.cachedRead;
+	controls.Code.change('work2');
+	assert.equal(commands.topics[0].code,'work2');
+	assert.ok(fragments.some(t=>t.includes('task period')));
+	resolve();
+	delete globalThis.createDiv;
+	delete globalThis.createFragment;
+	console.log('Rapid removal, rollback, retry and numeric suffix warnings passed');
+}
 
 
 // Exercise the real parser, service, writer and API adapter against in-memory storage.
@@ -502,3 +773,126 @@ assert.equal(await send(),'uppercase note\n&lt;!-- user --&gt;');
 file.path=target.path=oldPath;
 file.extension='md';
 console.log('Explicit refusal, ambiguous errors, failed writes, caption, queue progress and uppercase Markdown passed');
+
+// Command preferences belong to IDs, independent of spelling and availability.
+{
+	const commands = mergeSettings({commands:{
+		topics:[{id:'w',code:'work',path:'Work',commands:true}], notes:[{...note,name:'list'}],
+	}}).commands;
+	const rows = menuRows(commands);
+	assert.equal(rows.length,10);
+	rows.find(r=>r.command==='work2').visible=false;
+	rows.find(r=>r.command==='list').description='Groceries';
+	commands.menu=overrides(rows,{});
+	commands.topics[0].commands=false;
+	commands.menu=overrides(menuRows(commands),commands.menu);
+	commands.topics[0].commands=true;
+	commands.topics[0].code='office';
+	commands.notes[0].name='shopping';
+	const renamed=menuRows(mergeSettings({commands}).commands);
+	assert.equal(renamed.find(r=>r.command==='shopping').description,'Groceries');
+	assert.equal(renamed.find(r=>r.command==='office2').visible,false);
+	assert.ok(parseCommand('/office2','',commands.topics,commands.notes));
+	assert.deepEqual(mergeSettings({commands:{menu:commands.menu}}).commands.menu,{});
+	commands.topics.push({id:'other',code:'office2',commands:true});
+	assert.deepEqual(menuRows(commands).filter(r=>r.command==='office2').map(r=>r.key),['topic:other:base']);
+	commands.topics[0].code='a'.repeat(32);
+	assert.equal(menuRows(commands).find(r=>r.command.length===33).visible,false);
+	const many=Array.from({length:100},(_,i)=>({...rows[0],command:'c'+i}));
+	many[0].description='😀'.repeat(256);
+	assert.equal(menuProblem(many),'');
+	assert.match(menuProblem([...many,rows[0]]),/100/);
+	for(const invalid of ['  ','x\ny','😀'.repeat(257)]) {
+		assert.ok(menuProblem([{...rows[0],description:invalid}]));
+	}
+}
+
+// Exercise the real modal, persistence and API adapter without a network.
+{
+	const state=mergeSettings({});
+	const calls=[];
+	let saves=0, failSave=false, failRemote=false;
+	const plugin={settings:state,async saveSettings(){
+		if(failSave) throw new Error('disk');
+		saves++;
+	}};
+	api.requestUrl=async({url,body})=>{
+		calls.push([url.split('/').pop(),JSON.parse(body || '{}')]);
+		if(failRemote) throw new Error(url);
+		return {status:200,text:'{"ok":true,"result":true}'};
+	};
+	const apply='Apply to Telegram';
+	const openMenu=()=>renderTestMenu(plugin);
+	let ui=openMenu();
+	const original=ui.input.value;
+	ui.input.value='Custom';
+	ui.input.oninput();
+	ui.click('Reset');
+	assert.equal(ui.input.value,original);
+	ui.input.value='Discard';
+	ui.input.oninput();
+	ui.click('Cancel');
+	assert.equal(saves,0);
+	ui=openMenu();
+	assert.equal(ui.input.value,original);
+	ui.boxes[1].checked=false;
+	ui.boxes[1].onchange();
+	ui.input.value='Today';
+	ui.input.oninput();
+	await ui.click(apply);
+	assert.equal(saves,0);
+	await ui.click('Save');
+	assert.equal(saves,1);
+	ui=openMenu();
+	assert.equal(ui.boxes[1].checked,false);
+	assert.equal(ui.input.value,'Today');
+	state.telegram.botToken='123456:'+'A'.repeat(35);
+	ui.input.value='Now';
+	ui.input.oninput();
+	failSave=true;
+	await ui.click(apply);
+	assert.equal(state.commands.menu['builtin:tasks'].description,'Today');
+	assert.equal(calls.length,0);
+	failSave=false;
+	failRemote=true;
+	await ui.click(apply);
+	assert.equal(state.commands.menu['builtin:tasks'].description,'Now');
+	assert.ok(!notices.at(-1).includes(state.telegram.botToken));
+	failRemote=false;
+	const preview=ui.preview.children.map(e=>e.text);
+	await Promise.all([ui.click(apply),ui.click(apply)]);
+	assert.equal(calls.length,2);
+	assert.equal(calls[1][0],'setMyCommands');
+	assert.deepEqual(calls[1][1].commands.map(c=>'/'+c.command+' — '+c.description),preview);
+	assert.equal(preview.length,4);
+	ui=openMenu();
+	for(const box of ui.boxes){box.checked=false;box.onchange();}
+	await ui.click(apply);
+	assert.equal(calls.at(-1)[0],'deleteMyCommands');
+	assert.ok(parseCommand('/tasks','',[],[]));
+	api.requestUrl=request;
+}
+console.log('Command menu migration, identity, limits, preview, persistence and mocked registration passed');
+
+function renderTestMenu(plugin){
+	const elements=[];
+	function make(tag,options={}){
+		const e={tag,...options,children:[],setText(t){this.text=t;},toggleClass(){},
+			empty(){this.children=[];this.text='';},
+			createEl(t,o){const child=make(t,o);this.children.push(child);return child;},
+			createDiv(o){return this.createEl('div',o);}};
+		elements.push(e);
+		return e;
+	}
+	const modal=new CommandMenuModal(plugin);
+	modal.setTitle=()=>{};
+	modal.contentEl=make('root');
+	modal.close=()=>modal.onClose();
+	modal.onOpen();
+	return {
+		click:text=>elements.find(e=>e.tag==='button'&&e.text===text).onclick(),
+		boxes:elements.filter(e=>e.type==='checkbox'),
+		input:elements.find(e=>e.type==='text'),
+		preview:elements.find(e=>e.cls?.includes('msxd-menu-preview')),
+	};
+}
